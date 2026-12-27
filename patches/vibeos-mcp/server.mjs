@@ -803,7 +803,7 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_bash",
     description:
-      "Run a bash command inside a project's repo directory (project), a holyWisp dev environment (env_id or isolated: true), or directly on devbox (/home/dev/src default cwd). Safe for concurrent calls across projects. Stdout and stderr are capped at 256 KiB.",
+      "Run a shell command inside a project's repo directory (project), a holyWisp dev environment (env_id or isolated: true), or the local workspace root (SRC_ROOT default cwd). Safe for concurrent calls across projects. Stdout and stderr are capped at 256 KiB.",
     inputSchema: {
       type: "object",
       properties: {
@@ -820,7 +820,7 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_read",
     description:
-      "Read a text file under /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins with optional 1-indexed line range. Accepts a relative path when project is set. Refuses secret/token/key files.",
+      "Read a text file under SRC_ROOT, temp dir, or the local Gemini plugins directory with optional 1-indexed line range. Accepts a relative path when project is set. Refuses secret/token/key files.",
     inputSchema: {
       type: "object",
       properties: {
@@ -835,7 +835,7 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_write",
     description:
-      "Write a text file under /home/dev/src or /tmp (creates parent dirs). Accepts a relative path when project is set. Refuses secret/token/key files.",
+      "Write a text file under SRC_ROOT or temp dir (creates parent dirs). Accepts a relative path when project is set. Refuses secret/token/key files.",
     inputSchema: {
       type: "object",
       properties: {
@@ -850,7 +850,7 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_edit",
     description:
-      "Perform exact string replacement in a text file under /home/dev/src or /tmp. Accepts a relative path when project is set. Fails cleanly if target is not found. Refuses secret/token/key files.",
+      "Perform exact string replacement in a text file under SRC_ROOT or temp dir. Accepts a relative path when project is set. Fails cleanly if target is not found. Refuses secret/token/key files.",
     inputSchema: {
       type: "object",
       properties: {
@@ -865,7 +865,7 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_fs_search",
     description:
-      "Search files with ripgrep (/usr/bin/rg) under a project repo, /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins.",
+      "Search files with ripgrep (rg) under a project repo, SRC_ROOT, temp dir, or the local Gemini plugins directory.",
     inputSchema: {
       type: "object",
       properties: {
@@ -881,7 +881,7 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_git",
     description:
-      "Run read-only git inspection (status, diff, log, branch, show) on a repository under /home/dev/src or /tmp. Pass either project or repo_path.",
+      "Run read-only git inspection (status, diff, log, branch, show) on a repository under SRC_ROOT or temp dir. Pass either project or repo_path.",
     inputSchema: {
       type: "object",
       properties: {
@@ -962,7 +962,7 @@ export const SESSION_TOOL_DEFINITIONS = [
   {
     name: "vibeos_ci_firehose",
     description:
-      "Inspect the local failed-CI firehose via /home/dev/.local/bin/ci-firehose (status or tail).",
+      "Inspect the local failed-CI firehose via CI_FIREHOSE_BIN (status or tail).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1355,14 +1355,14 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
           throw new Error("env_id must match ^[a-zA-Z0-9._-]+$");
         }
         return runExecFile(
-          "/home/dev/.local/bin/holywisp",
+          HOLYWISP_BIN,
           ["env", "exec", targetEnv, "--", "/bin/bash", "-lc", command],
           { timeoutMs }
         );
       }
       const cwd = a.cwd !== undefined && a.cwd !== null && String(a.cwd).trim()
         ? resolveAllowedPath(String(a.cwd).trim(), FS_READ_ROOTS, { allowSecret: true })
-        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src");
+        : (rawProject ? resolveProjectPath(rawProject) : SRC_ROOT);
       return runExecFile("/bin/bash", ["-lc", command], { cwd, timeoutMs });
     }
     case "vibeos_fs_read": {
@@ -1414,7 +1414,7 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
       const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
       const root = a.path !== undefined && a.path !== null && String(a.path).trim()
         ? resolveAllowedPath(resolveProjectRelativePath(String(a.path).trim(), rawProject), FS_READ_ROOTS, { allowSecret: true })
-        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src");
+        : (rawProject ? resolveProjectPath(rawProject) : SRC_ROOT);
       const maxResults = Math.min(500, Math.max(1, Number(a.max_results ?? 50)));
       const rgArgs = ["-n", "--no-heading", "--max-count", String(maxResults)];
       if (a.glob !== undefined && a.glob !== null && String(a.glob).trim()) {
@@ -1454,7 +1454,7 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
           throw new Error("env_id must match ^[a-zA-Z0-9._-]+$");
         }
         return runExecFile(
-          "/home/dev/.local/bin/holywisp",
+          HOLYWISP_BIN,
           ["env", "exec", rawEnvId, "--", "estrogen", ...cliArgs],
           { timeoutMs: 120000 }
         );
@@ -1462,7 +1462,7 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
       const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
       const repoPath = a.repo_path !== undefined && a.repo_path !== null && String(a.repo_path).trim()
         ? resolveAllowedPath(String(a.repo_path).trim(), FS_WRITE_ROOTS, { allowSecret: true })
-        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src/vibeos");
+        : (rawProject ? resolveProjectPath(rawProject) : path.join(SRC_ROOT, "vibeos"));
       const bin = resolveEstrogenBinary(repoPath);
       if (!bin) {
         throw new Error("estrogen binary not found in repo or known fallback paths");
@@ -1583,10 +1583,10 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
       const action = String(a.action || "status").trim().toLowerCase();
       if (action === "tail") {
         const lines = Math.min(500, Math.max(1, Number(a.lines ?? 40)));
-        return runExecFile("/home/dev/.local/bin/ci-firehose", ["tail", "-n", String(lines)], { timeoutMs: 15000 });
+        return runExecFile(CI_FIREHOSE_BIN, ["tail", "-n", String(lines)], { timeoutMs: 15000 });
       }
       if (action === "status") {
-        return runExecFile("/home/dev/.local/bin/ci-firehose", ["status"], { timeoutMs: 15000 });
+        return runExecFile(CI_FIREHOSE_BIN, ["status"], { timeoutMs: 15000 });
       }
       throw new Error(`unsupported ci-firehose action: ${action} (allowed: status, tail)`);
     }
@@ -1673,7 +1673,7 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
       const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
       const repoPath = rawRepo
         ? resolveAllowedPath(rawRepo, FS_WRITE_ROOTS, { allowSecret: true })
-        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src/holyWisp");
+        : (rawProject ? resolveProjectPath(rawProject) : path.join(SRC_ROOT, "holyWisp"));
       const extraArgs = Array.isArray(a.args) ? a.args.map(String) : [];
       let publishRes;
       let deployEnv = "production";
@@ -1683,7 +1683,7 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
         const cliArgs = ["npm", "publish"];
         if (a.dry_run === true) cliArgs.push("--dry-run");
         cliArgs.push(...extraArgs);
-        publishRes = await runExecFile("/home/dev/.local/bin/holywisp", cliArgs, { cwd: repoPath, timeoutMs: 120000 });
+        publishRes = await runExecFile(HOLYWISP_BIN, cliArgs, { cwd: repoPath, timeoutMs: 120000 });
       } else if (target === "gh-release") {
         deployEnv = "github-release";
         const tag = requireString(a.tag, "tag");
@@ -1698,11 +1698,11 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
         publishRes = await runExecFile("gh", ghArgs, { cwd: repoPath, timeoutMs: 120000 });
       } else if (target === "pages") {
         deployEnv = "cloudflare-pages";
-        publishRes = await runExecFile("/home/dev/.local/bin/holywisp", ["cf", "pages", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
+        publishRes = await runExecFile(HOLYWISP_BIN, ["cf", "pages", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
       } else if (target === "pm-deploy") {
         deployEnv = "pm.eli.gift";
         fallbackUrl = "https://pm.eli.gift";
-        publishRes = await runExecFile("/home/dev/.local/bin/holywisp", ["pm-deploy", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
+        publishRes = await runExecFile(HOLYWISP_BIN, ["pm-deploy", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
       } else {
         throw new Error(`unsupported publish target: ${target} (allowed: npm, gh-release, pages, pm-deploy)`);
       }
@@ -1740,52 +1740,73 @@ export async function callSessionTool(name, args = {}, ctx = {}) {
 }
 
 const MAX_EXEC_OUTPUT_BYTES = 256 * 1024;
-const FS_READ_ROOTS = ["/home/dev/src", "/tmp", "/home/dev/.gemini/config/plugins"];
-const FS_WRITE_ROOTS = ["/home/dev/src", "/tmp"];
-const PROJECT_REPOS = {
-  vibeos: "/home/dev/src/vibeos",
-  holywisp: "/home/dev/src/holyWisp",
-  cantseegravity: "/home/dev/src/cantseegravity",
-  infra: "/home/dev/src/infra",
-  powermouse: "/home/dev/src/powermouse",
-  krunkrust: "/home/dev/src/KrunkRust",
-  krunknative: "/home/dev/src/KrunkNative",
-  fracital: "/home/dev/src/fracital",
-  "cloaks-fracital": "/home/dev/src/cloaks-fracital",
-  systemya: "/home/dev/src/SystemYA",
-  website2: "/home/dev/src/website2",
-  "agentic-patches": "/home/dev/src/agentic-patches",
-  estrogen: "/home/dev/src/estrogen",
-  estrohelp: "/home/dev/src/estrohelp",
-  kewl: "/home/dev/src/kewl",
-  abstract: "/home/dev/src/abstract",
-  abstractv2: "/home/dev/src/abstractv2",
-  "abstract v2": "/home/dev/src/abstractv2",
-  poppytroppy: "/home/dev/src/poppytroppy",
-  stompv1: "/home/dev/src/stompV1",
-  stomp: "/home/dev/src/stompV1",
-  specifications: "/home/dev/src/specifications",
-  wispbaby: "/home/dev/src/wisp.baby",
-  "wisp.baby": "/home/dev/src/wisp.baby",
-  holt: "/home/dev/src/holt",
-  flyinggorilla: "/home/dev/src/FlyingGorilla",
-  "flying gorilla": "/home/dev/src/FlyingGorilla",
-  "tor.app": "/home/dev/src/tor.app",
-  vk6: "/home/dev/src/vk6",
-};
+const SRC_ROOT = process.env.VIBEOS_SRC_ROOT || path.resolve(PATCHES_DIR, "..", "..");
+const CI_FIREHOSE_BIN =
+  process.env.CI_FIREHOSE_BIN ||
+  (IS_WIN ? path.join(LOCAL_APP_DATA, "agentic-patches", "bin", "ci-firehose.exe") : path.join(HOME_DIR, ".local", "bin", "ci-firehose"));
+const GEMINI_PLUGINS_DIR = process.env.GEMINI_PLUGINS_DIR || path.join(HOME_DIR, ".gemini", "config", "plugins");
+const TEMP_ROOT = os.tmpdir();
+const FS_READ_ROOTS = [SRC_ROOT, TEMP_ROOT, GEMINI_PLUGINS_DIR];
+const FS_WRITE_ROOTS = [SRC_ROOT, TEMP_ROOT];
+const PROJECT_REPOS = (() => {
+  const names = {
+    vibeos: "vibeos",
+    holywisp: "holyWisp",
+    cantseegravity: "cantseegravity",
+    infra: "infra",
+    powermouse: "powermouse",
+    krunkrust: "KrunkRust",
+    krunknative: "KrunkNative",
+    fracital: "fracital",
+    "cloaks-fracital": "cloaks-fracital",
+    systemya: "SystemYA",
+    website2: "website2",
+    "agentic-patches": "agentic-patches-windows",
+    estrogen: "estrogen",
+    estrohelp: "estrohelp",
+    kewl: "kewl",
+    abstract: "abstract",
+    abstractv2: "abstractv2",
+    "abstract v2": "abstractv2",
+    poppytroppy: "poppytroppy",
+    stompv1: "stompV1",
+    stomp: "stompV1",
+    specifications: "specifications",
+    wispbaby: "wisp.baby",
+    "wisp.baby": "wisp.baby",
+    holt: "holt",
+    flyinggorilla: "FlyingGorilla",
+    "flying gorilla": "FlyingGorilla",
+    "tor.app": "tor.app",
+    vk6: "vk6",
+  };
+  const out = {};
+  for (const [k, dir] of Object.entries(names)) {
+    out[k] = path.join(SRC_ROOT, dir);
+  }
+  try {
+    const custom = JSON.parse(process.env.VIBEOS_PROJECT_REPOS || "{}");
+    if (custom && typeof custom === "object" && !Array.isArray(custom)) {
+      for (const [k, v] of Object.entries(custom)) {
+        if (typeof v === "string" && v.trim()) out[k.toLowerCase()] = v.trim();
+      }
+    }
+  } catch {}
+  return out;
+})();
 
 const MCP_INSTRUCTIONS = [
-  "All holyWisp tools operate on devbox and edge as owner vida using her real credentials.",
-  "Always infer project from the active ChatGPT Project or user prompt and pass project (e.g. vibeos, holywisp, infra, powermouse, krunkrust, krunknative, fracital, cloaks-fracital, systemya, website2, agentic-patches, estrogen, estrohelp, kewl, abstract, abstractv2, wisp.baby, holt, poppytroppy, flyinggorilla, stompv1, specifications) on vibeos_bash, vibeos_fs_*, vibeos_git, vibeos_git_commit, vibeos_git_push, vibeos_publish, and vibeos_estrogen calls so concurrent chats target their respective repos without colliding.",
-  "Use vibeos_git_commit for SSH-signed commits as master (David Reed, ~/.ssh/id_projects_rsa; no AI attribution or em/en dashes), vibeos_git_push to push as e9x (refuses github2), and vibeos_publish for npm/gh-release/pages/pm-deploy.",
+  "All holyWisp tools operate using the local operator credentials.",
+  "Always infer project from the active ChatGPT Project or user prompt and pass project on vibeos_bash, vibeos_fs_*, vibeos_git, vibeos_git_commit, vibeos_git_push, vibeos_publish, and vibeos_estrogen calls so concurrent chats target their respective repos without colliding.",
+  "Use vibeos_git_commit for SSH-signed commits, vibeos_git_push to push, and vibeos_publish for npm/gh-release/pages/pm-deploy.",
   "Use hw_env_* tools (or isolated: true / env_id on vibeos_bash) for isolated holyWisp dev environments.",
   "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
-  "Use vibeos_batch to execute up to 1000 sequential or parallel tool calls in a single MCP round-trip (pass top-level project so every sub-call inherits it without collisions).",
-  "Use gh_bot_read_ci to read any holywisp-ci or GitHub Actions failure (logs + failing commit diff) in one call, gh_bot_post_comment / gh_bot_post_check to post replies and non-blocking sign-offs directly as holywisp-bot[bot] (no COS needed), gh_bot_workflow to rerun/dispatch workflows, and gh_bot_audit_batch for multi-repo audits.",
-  "Use agy_agents_list, agy_agents_get, agy_agents_send, agy_agents_broadcast, and gh_bot_dispatch_followups (strictly locked to owner vida only) to report directly back to repo owner sessions (by repo name or UUID) without going through lil xan.",
-  "Use gh_bot_record_deployment to post Wrangler-style GitHub Deployments with public URLs and metadata for holyWisp deploys, npm publishes, Cloudflare Pages, and pm.eli.gift package deployments (vibeos_publish records them automatically).",
-  "To open chatgpt.com in vibeBrowser and start a new session using vida's persistent signed-in profile, call stomp_open(id='chatgpt', url='https://chatgpt.com/', userDataDir='/home/dev/.local/state/stomp-mcp/profiles/chatgpt', headful=true) and drive it with stomp_click, stomp_type, stomp_key, and stomp_screenshot.",
-  "Keep each synchronous vibeos_bash or vibeos_batch call under 25s (ChatGPT drops HTTP MCP connections around 45-60s): for multi-hundred-commit audits, builds, or long scans, chunk into small ranges (25-50 commits per call) or use vibeos_job_submit + vibeos_job_status/vibeos_job_log.",
+  "Use vibeos_batch to execute up to 1000 sequential or parallel tool calls in a single MCP round-trip.",
+  "Use gh_bot_read_ci to read any holywisp-ci or GitHub Actions failure in one call, gh_bot_post_comment / gh_bot_post_check to post replies and non-blocking sign-offs, gh_bot_workflow to rerun/dispatch workflows, and gh_bot_audit_batch for multi-repo audits.",
+  "Use agy_agents_list, agy_agents_get, agy_agents_send, agy_agents_broadcast, and gh_bot_dispatch_followups to report directly back to repo owner sessions.",
+  "Use gh_bot_record_deployment to post GitHub Deployments with public URLs and metadata.",
+  "To open chatgpt.com in vibeBrowser with a persistent profile, pass a local userDataDir under %LOCALAPPDATA%\\stomp-mcp\\profiles\\chatgpt.",
+  "Keep each synchronous vibeos_bash or vibeos_batch call under 25s; for long scans use vibeos_job_submit + vibeos_job_status/vibeos_job_log.",
   "Never invoke npm; use vibeos_estrogen, vibeos_publish(target='npm'), node, cargo, holywisp, or vibebox directly.",
 ].join(" ");
 
@@ -1801,7 +1822,7 @@ function resolveProjectPath(project) {
     return PROJECT_REPOS[compact];
   }
   if (/^[a-zA-Z0-9._-]+$/.test(raw)) {
-    const candidate = path.join("/home/dev/src", raw);
+    const candidate = path.join(SRC_ROOT, raw);
     if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
       return candidate;
     }
@@ -1816,15 +1837,16 @@ function resolveProjectRelativePath(rawPath, project) {
   }
   return p;
 }
+const ESTROGEN_BIN_NAME = IS_WIN ? "estrogen.cmd" : "estrogen";
 const ESTROGEN_FALLBACK_BINARIES = [
-  "/home/dev/src/vibeos/node_modules/.bin/estrogen",
-  "/home/dev/src/powermouse/node_modules/.bin/estrogen",
-  "/home/dev/src/SystemYA/node_modules/.bin/estrogen",
-  "/home/dev/src/fracital/node_modules/.bin/estrogen",
-  "/home/dev/src/website2/node_modules/.bin/estrogen",
-  "/home/dev/src/abstract/node_modules/.bin/estrogen",
-  "/home/dev/src/kewl/node_modules/.bin/estrogen",
-];
+  "vibeos",
+  "powermouse",
+  "SystemYA",
+  "fracital",
+  "website2",
+  "abstract",
+  "kewl",
+].map((proj) => path.join(SRC_ROOT, proj, "node_modules", ".bin", ESTROGEN_BIN_NAME));
 const SECRET_PATH_PATTERNS = [
   /(^|[\\/])\.env(\.|$)/i,
   /token/i,
