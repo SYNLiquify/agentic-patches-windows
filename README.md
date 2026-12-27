@@ -52,7 +52,7 @@ The 20 upstream test files listed below were removed from this Windows-only dist
 | `tests/composerLabelFlicker.test.mjs` | 0 pass / 5 fail | 0 pass / 5 fail |
 | `tests/cosGithubAuditor.test.mjs` | 17 pass / 1 fail | 17 pass / 1 fail |
 | `tests/freebuffProvider.test.mjs` | 17 pass / 1 fail | 17 pass / 1 fail |
-| `tests/hostSync.test.mjs` | 3 pass / 15 fail | 3 pass / 15 fail |
+| `tests/hostSync.test.mjs` | 17 pass / 1 fail | 17 pass / 1 fail |
 | `tests/modsSearchOpencodeUi.test.mjs` | 6 pass / 4 fail | 6 pass / 4 fail |
 | `tests/openCodeBackend.test.mjs` | 15 pass / 5 cancelled | 15 pass / 5 cancelled |
 | `tests/orchestratorFamilyIcons.test.mjs` | 13 pass / 3 fail | 13 pass / 3 fail |
@@ -60,7 +60,7 @@ The 20 upstream test files listed below were removed from this Windows-only dist
 | `tests/providerSubmenuCloseAndIcons.test.mjs` | 4 pass / 1 fail | 4 pass / 1 fail |
 | `tests/remoteMcpServer.test.mjs` | 7 pass / 1 fail | 7 pass / 1 fail |
 | `tests/settingsNav.test.mjs` | 5 pass / 3 fail | 5 pass / 3 fail |
-| `tests/swarmCatalog.test.mjs` | 0 pass / 1 fail | 0 pass / 1 fail |
+| `tests/swarmCatalog.test.mjs` | 18 pass / 2 fail | 18 pass / 2 fail |
 | `tests/systemPrompts.test.mjs` | 5 pass / 1 fail | 5 pass / 1 fail |
 | `tests/systemPromptsEditor.test.mjs` | 2 pass / 1 fail | 2 pass / 1 fail |
 | `tests/themeEngine.test.mjs` | 8 pass / 1 fail | 8 pass / 1 fail |

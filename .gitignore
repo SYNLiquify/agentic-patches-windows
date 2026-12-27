@@ -8,3 +8,4 @@ stickers/cache/
 *.local.json
 __pycache__/
 *.pyc
+multimonitor-hot.json

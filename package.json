@@ -18,7 +18,8 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "dashboard": "node tools/askuserquestion-dashboard/server.mjs"
   },
   "keywords": [
     "antigravity",
