@@ -38,16 +38,31 @@ import {
   extractDeployUrlFromOutput,
 } from "../../tools/gh-deployments.mjs";
 
-// Ensure local toolchain binaries resolve even when spawned by systemd or Chat On Steroids.
-const EXTRA_PATH_DIRS = [
-  "/home/dev/.local/bin",
-  "/home/dev/.cargo/bin",
-  "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin",
-];
+const IS_WIN = process.platform === "win32";
+const HOME_DIR = process.env.USERPROFILE || process.env.HOME || os.homedir();
+const LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(HOME_DIR, "AppData", "Local");
+const PATCHES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const NODE_BIN = process.execPath || "node";
+const HOLYWISP_BIN =
+  process.env.HOLYWISP_BIN ||
+  (IS_WIN ? path.join(LOCAL_APP_DATA, "agentic-patches", "bin", "holywisp.exe") : path.join(HOME_DIR, ".local", "bin", "holywisp"));
+
+// Ensure local toolchain binaries resolve even when spawned by desktop launchers.
+const EXTRA_PATH_DIRS = IS_WIN
+  ? [
+      path.join(LOCAL_APP_DATA, "agentic-patches", "bin"),
+      path.join(HOME_DIR, ".cargo", "bin"),
+      path.dirname(NODE_BIN),
+    ]
+  : [
+      path.join(HOME_DIR, ".local", "bin"),
+      path.join(HOME_DIR, ".cargo", "bin"),
+      path.dirname(NODE_BIN),
+    ];
 {
   const parts = String(process.env.PATH || "").split(path.delimiter).filter(Boolean);
   for (const dir of [...EXTRA_PATH_DIRS].reverse()) {
-    if (!parts.includes(dir)) parts.unshift(dir);
+    if (dir && !parts.includes(dir)) parts.unshift(dir);
   }
   process.env.PATH = parts.join(path.delimiter);
 }
@@ -72,49 +87,43 @@ const DEFAULT_LIST_TOOLS_TIMEOUT_MS = 5000;
 const DEFAULT_FEDERATED_UPSTREAMS = [
   {
     name: "holywisp",
-    command: "/home/dev/.local/bin/holywisp",
+    command: HOLYWISP_BIN,
     args: ["mcp"],
   },
   {
     name: "stomp",
-    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
-    args: ["/home/dev/src/agentic-patches/patches/stomp-mcp/server.mjs"],
+    command: NODE_BIN,
+    args: [path.join(PATCHES_DIR, "stomp-mcp", "server.mjs")],
   },
   {
     name: "holt",
-    command: "/home/dev/.local/bin/holt-mcp",
+    command: process.env.HOLT_MCP_BIN || (IS_WIN ? "holt-mcp.exe" : path.join(HOME_DIR, ".local", "bin", "holt-mcp")),
     args: [],
   },
   {
     name: "idalib",
-    command: "/home/dev/.local/bin/idalib-mcp",
+    command: process.env.IDALIB_MCP_BIN || (IS_WIN ? "idalib-mcp.exe" : path.join(HOME_DIR, ".local", "bin", "idalib-mcp")),
     args: ["--stdio"],
   },
   {
     name: "kali",
-    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
-    args: ["/home/dev/src/agentic-patches/patches/kali-mcp/server.mjs"],
+    command: NODE_BIN,
+    args: [path.join(PATCHES_DIR, "kali-mcp", "server.mjs")],
   },
   {
     name: "host-desktop",
-    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
-    args: ["/home/dev/src/agentic-patches/patches/host-desktop-mcp/server.mjs"],
+    command: NODE_BIN,
+    args: [path.join(PATCHES_DIR, "host-desktop-mcp", "server.mjs")],
   },
   {
     name: "host-diag",
-    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
-    args: ["/home/dev/src/agentic-patches/patches/host-diag-mcp/server.mjs"],
+    command: NODE_BIN,
+    args: [path.join(PATCHES_DIR, "host-diag-mcp", "server.mjs")],
   },
   {
     name: "electron-chat",
-    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
-    args: ["/home/dev/src/agentic-patches/patches/electron-chat-mcp/server.mjs"],
-  },
-  {
-    name: "cos",
-    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
-    args: ["/home/dev/src/agentic-patches/patches/cos-mcp/server.mjs"],
-    env: { DISPLAY: ":10.0" },
+    command: NODE_BIN,
+    args: [path.join(PATCHES_DIR, "electron-chat-mcp", "server.mjs")],
   },
 ];
 

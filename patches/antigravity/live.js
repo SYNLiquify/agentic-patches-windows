@@ -3216,7 +3216,7 @@
   let devEnvsState = {
     envs: [],
     profiles: [],
-    sshConfigPath: "/home/dev/.ssh/config.d/20-holywisp-envs.conf",
+    sshConfigPath: "~/.ssh/config.d/20-holywisp-envs.conf",
     loading: false,
     loaded: false,
     busyAction: "",
@@ -10722,7 +10722,7 @@
     rootsInput.className = "agy-rmcp-textarea agy-rmcp-mono";
     rootsInput.rows = 2;
     rootsInput.setAttribute("data-agy-rmcp-roots", "1");
-    rootsInput.placeholder = "/home/dev/src";
+    rootsInput.placeholder = "C:\\Users\\you\\Documents";
     const saveRootsBtn = document.createElement("button");
     saveRootsBtn.type = "button";
     saveRootsBtn.className = "agy-btn-secondary";

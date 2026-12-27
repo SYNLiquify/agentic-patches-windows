@@ -34,7 +34,14 @@ export const DEFAULT_ACTIVE_REPOS = Object.freeze([
 ]);
 
 const DEFAULT_AUDIT_LOG_PATH = path.join(os.homedir(), ".local", "state", "vibeos-mcp", "bot-audit.jsonl");
-const AGY_AGENTS_BIN = "/home/dev/bin/agy-agents";
+const AGY_AGENTS_BIN =
+  process.env.AGY_AGENTS_BIN ||
+  path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..", "antigravity", "agy-agents.mjs");
+const HOLYWISP_BIN =
+  process.env.HOLYWISP_BIN ||
+  (process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agentic-patches", "bin", "holywisp.exe")
+    : path.join(os.homedir(), ".local", "bin", "holywisp"));
 const HW_CI_PUBLIC_URL = "https://ci.eli.gift";
 
 export function assertAllowedRepo(repo) {
@@ -706,7 +713,7 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
           url = `${HW_CI_PUBLIC_URL}/runs/${rawRunId}`;
         }
         try {
-          const { stdout, stderr } = await execImpl("/home/dev/.local/bin/holywisp", ["ci", "logs", rawRunId], {
+          const { stdout, stderr } = await execImpl(HOLYWISP_BIN, ["ci", "logs", rawRunId], {
             timeout: 15_000,
             maxBuffer: 4 * 1024 * 1024,
           });
@@ -766,7 +773,7 @@ export async function handleBotOrAgentTool(name, args = {}, deps = {}) {
           if (resolvedRunId) {
             try {
               const { stdout, stderr } = await execImpl(
-                "/home/dev/.local/bin/holywisp",
+                HOLYWISP_BIN,
                 ["ci", "logs", resolvedRunId],
                 { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 }
               );
