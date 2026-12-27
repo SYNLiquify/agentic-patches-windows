@@ -299,3 +299,229 @@ test("askUserQuestion renderer picker: renders data-agy-own=1, preset + Recommen
   docListeners.get("keydown")?.({ key: "Escape", preventDefault() {}, stopPropagation() {} });
   assert.equal(skipped, true, "Escape key must dismiss picker and call onSkip");
 });
+
+test("wrapResWithAskUserQuestionPause: suppresses ask_user_question frame, holds stream, resumes on same res, ends once", async () => {
+  const auq = require(ASK_PATH);
+  const { EventEmitter } = await import("node:events");
+  const state = auq.createQuestionState({ maxRounds: 2, timeoutMs: 5000 });
+
+  function makeFakeRes() {
+    const ee = new EventEmitter();
+    ee.headersSent = false;
+    ee.writableEnded = false;
+    ee.destroyed = false;
+    ee.writeHeadCalls = 0;
+    ee.endCalls = 0;
+    ee.chunks = [];
+    ee.writeHead = (code, hdrs) => { ee.statusCode = code; ee.headers = hdrs; ee.headersSent = true; ee.writeHeadCalls += 1; };
+    ee.write = (c) => { ee.chunks.push(Buffer.isBuffer(c) ? c.toString("utf8") : String(c)); return true; };
+    ee.end = (c) => { if (c) ee.write(c); ee.endCalls += 1; ee.writableEnded = true; };
+    ee.text = () => ee.chunks.join("");
+    return ee;
+  }
+
+  const req = new EventEmitter();
+  const realRes = makeFakeRes();
+  let resumedReqCaptured = null;
+  let resumeDoneResolve;
+  const resumeDone = new Promise((r) => { resumeDoneResolve = r; });
+
+  const wrapped = auq.wrapResWithAskUserQuestionPause(realRes, {
+    req,
+    origReqObj: { request: { contents: [{ role: "user", parts: [{ text: "build dashboard" }] }] } },
+    conversationId: "conv-sse-1",
+    modelHint: "gemini-4-neon-medium",
+    state,
+    onResume: async (resumedReqObj, resumeRes) => {
+      resumedReqCaptured = resumedReqObj;
+      resumeRes.writeHead(200, { "Content-Type": "text/event-stream" });
+      resumeRes.write(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: "model", parts: [{ text: "Building React + Vite dashboard!" }] }, finishReason: "STOP" }] } })}\n\n`);
+      resumeRes.end();
+      resumeDoneResolve();
+    },
+  });
+
+  wrapped.writeHead(200, { "Content-Type": "text/event-stream" });
+  wrapped.write(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: "model", parts: [{ text: "Let me check one thing." }] } }] } })}\n\n`);
+  wrapped.write(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: "model", parts: [{ functionCall: { id: "fc1", name: "ask_user_question", args: { questions: [{ id: "q1", header: "Stack", question: "Which stack?", options: [{ label: "React + Vite", recommended: true }, { label: "Vue" }] }] } } }] } }] } })}\n\n`);
+  wrapped.end();
+
+  // Stream must be held open and ask_user_question frame must NOT have reached realRes!
+  assert.equal(realRes.endCalls, 0, "res.end must be held while awaiting user answer");
+  assert.doesNotMatch(realRes.text(), /ask_user_question/, "ask_user_question functionCall frame must NEVER reach language_server");
+  assert.match(realRes.text(), /Let me check one thing/, "preamble text must still stream through");
+
+  const pending = state.getPending({ conversationId: "conv-sse-1" });
+  assert.equal(pending.length, 1);
+  state.submitAnswer({ id: pending[0].id, answers: { q1: { kind: "preset", value: "React + Vite" } } });
+  await resumeDone;
+
+  assert.ok(resumedReqCaptured);
+  assert.equal(resumedReqCaptured.request.contents.length, 3);
+  assert.equal(realRes.writeHeadCalls, 1, "headers must only be sent once on realRes");
+  assert.equal(realRes.endCalls, 1, "realRes.end must be called exactly once after resumed stream finishes");
+  assert.match(realRes.text(), /Building React \+ Vite dashboard!/);
+});
+
+test("wrapResWithAskUserQuestionPause: handles text-only fallback, client abort, timeout, invalid args, and round cap of 2", async () => {
+  const auq = require(ASK_PATH);
+  const { EventEmitter } = await import("node:events");
+
+  function makeFakeRes() {
+    const ee = new EventEmitter();
+    ee.headersSent = false;
+    ee.writableEnded = false;
+    ee.destroyed = false;
+    ee.endCalls = 0;
+    ee.chunks = [];
+    ee.writeHead = () => { ee.headersSent = true; };
+    ee.write = (c) => { ee.chunks.push(String(c)); return true; };
+    ee.end = (c) => { if (c) ee.write(c); ee.endCalls += 1; ee.writableEnded = true; };
+    ee.text = () => ee.chunks.join("");
+    return ee;
+  }
+
+  // 1. Invalid args -> no picker shown, error functionResponse sent to onResume.
+  {
+    const state = auq.createQuestionState({ maxRounds: 2 });
+    const res = makeFakeRes();
+    let capturedErr = null;
+    let done;
+    const p = new Promise((r) => { done = r; });
+    const w = auq.wrapResWithAskUserQuestionPause(res, {
+      origReqObj: { request: { contents: [] } },
+      conversationId: "conv-inv",
+      state,
+      onResume: async (rObj, rRes) => {
+        capturedErr = rObj.request.contents[1].parts[0].functionResponse.response.error;
+        rRes.end();
+        done();
+      },
+    });
+    w.writeHead(200, { "Content-Type": "text/event-stream" });
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "ask_user_question", args: { questions: [] } } }] } }] })}\n\n`);
+    w.end();
+    await p;
+    assert.equal(state.getPending({ conversationId: "conv-inv" }).length, 0, "invalid args must NOT show picker");
+    assert.match(capturedErr, /Invalid ask_user_question arguments/);
+  }
+
+  // 2. Round cap (2 rounds used -> 3rd call refused with error functionResponse, no picker).
+  {
+    const state = auq.createQuestionState({ maxRounds: 2 });
+    const q = [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }];
+    const p1 = state.createPending({ conversationId: "conv-cap", questions: q });
+    state.submitAnswer({ id: p1.id, answers: { q1: "A" } });
+    const p2 = state.createPending({ conversationId: "conv-cap", questions: q });
+    state.submitAnswer({ id: p2.id, answers: { q1: "B" } });
+
+    const res = makeFakeRes();
+    let capErr = null;
+    let done;
+    const p = new Promise((r) => { done = r; });
+    const w = auq.wrapResWithAskUserQuestionPause(res, {
+      origReqObj: { request: { contents: [] } },
+      conversationId: "conv-cap",
+      state,
+      onResume: async (rObj, rRes) => {
+        capErr = rObj.request.contents[1].parts[0].functionResponse.response.error;
+        rRes.end();
+        done();
+      },
+    });
+    w.writeHead(200, { "Content-Type": "text/event-stream" });
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "ask_user_question", args: { questions: q } } }] } }] })}\n\n`);
+    w.end();
+    await p;
+    assert.equal(state.getPending({ conversationId: "conv-cap" }).length, 0);
+    assert.match(capErr, /round cap/i);
+  }
+
+  // 3. Client abort -> pending cancelled, onResume NOT called.
+  {
+    const state = auq.createQuestionState({ maxRounds: 2, timeoutMs: 5000 });
+    const req = new EventEmitter();
+    const res = makeFakeRes();
+    let resumed = false;
+    const w = auq.wrapResWithAskUserQuestionPause(res, {
+      req,
+      origReqObj: { request: { contents: [] } },
+      conversationId: "conv-abort",
+      state,
+      onResume: async () => { resumed = true; },
+    });
+    w.writeHead(200, { "Content-Type": "text/event-stream" });
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "ask_user_question", args: { questions: [{ id: "q1", header: "H", question: "Q?", options: [{ label: "A", recommended: true }, { label: "B" }] }] } } }] } }] })}\n\n`);
+    w.end();
+    assert.equal(state.getPending({ conversationId: "conv-abort" }).length, 1);
+    req.emit("close");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(state.getPending({ conversationId: "conv-abort" }).length, 0, "abort must release pending question");
+    assert.equal(resumed, false, "abort must not invoke onResume");
+  }
+
+  // 4. Timeout -> resolves with synthetic timeout response and resumes cleanly.
+  {
+    const state = auq.createQuestionState({ maxRounds: 2, timeoutMs: 40 });
+    const res = makeFakeRes();
+    let timedOutResp = null;
+    let done;
+    const p = new Promise((r) => { done = r; });
+    const keepAlive = setTimeout(() => {}, 500);
+    const w = auq.wrapResWithAskUserQuestionPause(res, {
+      origReqObj: { request: { contents: [] } },
+      conversationId: "conv-to",
+      state,
+      onResume: async (rObj, rRes) => {
+        timedOutResp = rObj.request.contents[1].parts[0].functionResponse.response;
+        rRes.end();
+        done();
+      },
+    });
+    w.writeHead(200, { "Content-Type": "text/event-stream" });
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: '<ask_user_question>{"questions":[{"id":"q1","header":"H","question":"Q?","options":[{"label":"A","recommended":true},{"label":"B"}]}]}</ask_user_question>' }] } }] })}\n\n`);
+    w.end();
+    await p;
+    clearTimeout(keepAlive);
+    assert.equal(timedOutResp?.timedOut, true, "timeout must resume with timedOut:true synthetic response");
+    assert.equal(res.endCalls, 1);
+  }
+
+  // 5. Multi-chunk <ask_user_question> text-only stream + data: [DONE] suppression + real req.complete close non-abort.
+  {
+    const state = auq.createQuestionState({ maxRounds: 2, timeoutMs: 5000 });
+    const req = new EventEmitter();
+    req.complete = true;
+    req.aborted = false;
+    const res = makeFakeRes();
+    let resumeDone;
+    const p = new Promise((r) => { resumeDone = r; });
+    const w = auq.wrapResWithAskUserQuestionPause(res, {
+      req,
+      origReqObj: { request: { contents: [{ role: "user", parts: [{ text: "build app" }] }] } },
+      conversationId: "conv-multi",
+      state,
+      onResume: async (_rObj, rRes) => {
+        rRes.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "Resumed ok" }] } }] })}\n\n`);
+        rRes.write("data: [DONE]\n\n");
+        rRes.end();
+        resumeDone();
+      },
+    });
+    w.writeHead(200, { "Content-Type": "text/event-stream" });
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "<ask_user_question>{\"questions\":[{\"id\":\"q1\",\"header\":\"H\"," }] } }] })}\n\n`);
+    w.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "\"question\":\"Q?\",\"options\":[{\"label\":\"A\",\"recommended\":true},{\"label\":\"B\"}]}]}</ask_user_question>" }] } }] })}\n\n`);
+    w.write("data: [DONE]\n\n");
+    w.end();
+    // Simulate Node IncomingMessage 'close' after body read completes (must NOT abort).
+    req.emit("close");
+    assert.doesNotMatch(res.text(), /ask_user_question/, "multi-chunk <ask_user_question> tag must never leak to realRes");
+    assert.doesNotMatch(res.text(), /\[DONE\]/, "data: [DONE] must be suppressed before resume");
+    const pend = state.getPending({ conversationId: "conv-multi" });
+    assert.equal(pend.length, 1, "req.complete=true close must not cancel pending question");
+    state.submitAnswer({ id: pend[0].id, answers: { q1: "A" } });
+    await p;
+    assert.match(res.text(), /Resumed ok/);
+    assert.equal(res.endCalls, 1);
+  }
+});

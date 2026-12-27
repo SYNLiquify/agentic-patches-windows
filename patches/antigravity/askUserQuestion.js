@@ -303,7 +303,7 @@
       ? Math.max(1, Math.min(HARD_MAX_ROUNDS, Math.floor(Number(opts.maxRounds))))
       : HARD_MAX_ROUNDS;
     const timeoutMs = Number.isFinite(Number(opts.timeoutMs))
-      ? Math.max(1000, Math.floor(Number(opts.timeoutMs)))
+      ? Math.max(20, Math.floor(Number(opts.timeoutMs)))
       : DEFAULT_PENDING_TIMEOUT_MS;
     const pending = new Map();
     const roundsByConv = new Map();
@@ -342,7 +342,12 @@
         const entry = pending.get(id);
         if (!entry) return;
         pending.delete(id);
-        entry.resolve(formatAnswersForModel(entry.questions, {}, { skipped: true }));
+        entry.resolve({
+          skipped: true,
+          timedOut: true,
+          answers: [],
+          summary: "User did not answer within timeout. Proceed immediately using your recommended defaults.",
+        });
       }, timeoutMs);
       if (typeof timer.unref === "function") timer.unref();
 
@@ -394,6 +399,16 @@
       return { ok: true, id: key, result: formatted };
     }
 
+    function cancelPending(id) {
+      const key = String(id || "").trim();
+      const entry = pending.get(key);
+      if (!entry) return false;
+      clearTimeout(entry.timer);
+      pending.delete(key);
+      entry.resolve({ aborted: true, skipped: true, answers: [], summary: "Client disconnected." });
+      return true;
+    }
+
     return {
       maxRounds,
       getRounds,
@@ -403,7 +418,366 @@
       getPending,
       ack,
       submitAnswer,
+      cancelPending,
     };
+  }
+
+  function extractRawAskUserCallsFromGeminiPayload(payloadObj) {
+    if (!payloadObj || typeof payloadObj !== "object") return { calls: [], strippedPayload: payloadObj, changed: false, textParts: [] };
+    const root = payloadObj.response && typeof payloadObj.response === "object" ? payloadObj.response : payloadObj;
+    const candidates = Array.isArray(root.candidates) ? root.candidates : [];
+    const calls = [];
+    const textParts = [];
+    let changed = false;
+    let remainingPartCount = 0;
+
+    for (const cand of candidates) {
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      const kept = [];
+      for (const part of parts) {
+        const fc = part?.functionCall || part?.function_call;
+        if (fc && isAskUserToolName(fc.name)) {
+          calls.push({
+            id: fc.id || undefined,
+            name: ASK_USER_QUESTION_TOOL_NAME,
+            args: fc.args && typeof fc.args === "object" ? fc.args : {},
+          });
+          changed = true;
+          continue;
+        }
+        if (typeof part?.text === "string" && part.text) {
+          textParts.push(part.text);
+        }
+        kept.push(part);
+      }
+      if (changed && cand?.content) {
+        cand.content.parts = kept;
+      }
+      remainingPartCount += kept.length;
+    }
+    return {
+      calls,
+      strippedPayload: changed && remainingPartCount === 0 ? null : payloadObj,
+      changed,
+      textParts,
+    };
+  }
+
+  function wrapResWithAskUserQuestionPause(realRes, opts = {}) {
+    if (!realRes || typeof realRes !== "object" || typeof opts.onResume !== "function") return realRes;
+    const req = opts.req || null;
+    const state = opts.state || createQuestionState();
+    const conversationId = String(opts.conversationId || "").trim().toLowerCase();
+    const modelHint = String(opts.modelHint || "");
+    const origReqObj = opts.origReqObj || null;
+    const onResume = opts.onResume;
+
+    let statusCode = 200;
+    let headersSentToReal = false;
+    let isSse = false;
+    let isJson = false;
+    let sseBuffer = "";
+    const jsonChunks = [];
+    let accumulatedText = "";
+    let detectedCall = null;
+    let holdingAskTag = false;
+    let heldTagLines = [];
+    let pausingOrResuming = false;
+    let aborted = false;
+    let activePendingId = "";
+    let resumeAbortController = null;
+    let endedReal = false;
+
+    const endRealOnce = (chunk, enc, cb) => {
+      if (endedReal || realRes.writableEnded || realRes.destroyed) return;
+      endedReal = true;
+      if (chunk !== undefined) return realRes.end(chunk, enc, cb);
+      return realRes.end();
+    };
+
+    const onClientAbort = () => {
+      if (endedReal || realRes.writableEnded) return;
+      aborted = true;
+      if (activePendingId && typeof state.cancelPending === "function") {
+        state.cancelPending(activePendingId);
+        activePendingId = "";
+      }
+      if (resumeAbortController && !resumeAbortController.signal.aborted) {
+        try { resumeAbortController.abort(); } catch {}
+      }
+    };
+    const onReqClose = () => {
+      // On real Node http.IncomingMessage, 'close' fires after request body finishes reading
+      // (complete === true, aborted === false). Only treat as disconnect if incomplete or aborted.
+      if (req && req.complete === true && !req.aborted) return;
+      onClientAbort();
+    };
+    const cleanupAbortListeners = () => {
+      req?.off?.("close", onReqClose);
+      req?.off?.("aborted", onClientAbort);
+      realRes.off?.("close", onClientAbort);
+    };
+    req?.on?.("close", onReqClose);
+    req?.on?.("aborted", onClientAbort);
+    realRes.on?.("close", onClientAbort);
+
+    const hasPartialAskTagStart = (txt) => {
+      const lower = String(txt || "").toLowerCase();
+      if (lower.includes("<ask_user_question")) return true;
+      const openIdx = lower.lastIndexOf("<");
+      if (openIdx === -1) return false;
+      const tail = lower.slice(openIdx);
+      return tail.length < "<ask_user_question>".length && "<ask_user_question>".startsWith(tail);
+    };
+
+    const processSseLine = (line) => {
+      if (detectedCall) return "";
+      if (!line.startsWith("data:")) {
+        if (holdingAskTag) {
+          heldTagLines.push(`${line}\n`);
+          return "";
+        }
+        return `${line}\n`;
+      }
+      const rawData = line.slice(5).trim();
+      if (!rawData || rawData === "[DONE]") {
+        if (holdingAskTag) {
+          heldTagLines.push(`${line}\n`);
+          return "";
+        }
+        return `${line}\n`;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        return `${line}\n`;
+      }
+      const { calls, strippedPayload, changed, textParts } = extractRawAskUserCallsFromGeminiPayload(parsed);
+      if (textParts.length > 0) {
+        accumulatedText += textParts.join("");
+      }
+      if (calls.length > 0 && !detectedCall) {
+        detectedCall = calls[0];
+        holdingAskTag = false;
+        heldTagLines = [];
+      }
+      if (!changed) {
+        // Check structured text fallback for toolless providers (Gemini Web / ChatGPT),
+        // including multi-chunk streamed <ask_user_question>...</ask_user_question> tags.
+        if (!detectedCall && /<ask_user_question>/i.test(accumulatedText) && /<\/ask_user_question>/i.test(accumulatedText)) {
+          const textCalls = extractAskUserCalls(accumulatedText);
+          if (textCalls.length > 0) {
+            detectedCall = textCalls[0];
+            holdingAskTag = false;
+            heldTagLines = [];
+            return "";
+          }
+        }
+        if (!detectedCall && (holdingAskTag || hasPartialAskTagStart(accumulatedText))) {
+          holdingAskTag = true;
+          heldTagLines.push(`${line}\n`);
+          return "";
+        }
+        return `${line}\n`;
+      }
+      if (!strippedPayload) return "";
+      return `data: ${JSON.stringify(strippedPayload)}\n`;
+    };
+
+    const filterSseChunk = (text) => {
+      sseBuffer += text;
+      let out = "";
+      let nlIdx;
+      while ((nlIdx = sseBuffer.indexOf("\n")) !== -1) {
+        const line = sseBuffer.slice(0, nlIdx).replace(/\r$/, "");
+        sseBuffer = sseBuffer.slice(nlIdx + 1);
+        out += processSseLine(line);
+      }
+      return out;
+    };
+
+    const makeResumeResProxy = () =>
+      new Proxy(realRes, {
+        get(target, prop) {
+          if (prop === "writeHead") {
+            return (code, statusMessage, hdrsArg) => {
+              if (headersSentToReal || target.headersSent) return target;
+              headersSentToReal = true;
+              if (hdrsArg !== undefined) return target.writeHead(code, statusMessage, hdrsArg);
+              if (statusMessage !== undefined) return target.writeHead(code, statusMessage);
+              return target.writeHead(code);
+            };
+          }
+          if (prop === "end") {
+            return (chunk, enc, cb) => endRealOnce(chunk, enc, cb);
+          }
+          const val = target[prop];
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+
+    const triggerPauseAndResume = async (fc) => {
+      if (pausingOrResuming || aborted) return;
+      pausingOrResuming = true;
+      try {
+        const validQuestions = validateQuestions(fc?.args || {});
+        let answersPayload;
+        if (validQuestions.length === 0) {
+          answersPayload = {
+            error: "Invalid ask_user_question arguments: provide 1-4 questions with 2-4 options each.",
+            answers: [],
+          };
+        } else if (!state.canAsk(conversationId)) {
+          answersPayload = {
+            error: `Clarification round cap (${state.maxRounds}) reached. Proceed using your best assumptions.`,
+            answers: [],
+          };
+        } else {
+          const pending = state.createPending({
+            conversationId,
+            questions: validQuestions,
+            modelHint,
+          });
+          if (!pending) {
+            answersPayload = {
+              error: `Clarification round cap (${state.maxRounds}) reached. Proceed using your best assumptions.`,
+              answers: [],
+            };
+          } else {
+            activePendingId = pending.id;
+            answersPayload = await pending.promise;
+            activePendingId = "";
+            if (aborted || answersPayload?.aborted || realRes.destroyed || realRes.writableEnded) {
+              return;
+            }
+          }
+        }
+        const normalizedFc = {
+          ...(fc?.id ? { id: fc.id } : {}),
+          name: ASK_USER_QUESTION_TOOL_NAME,
+          args: { questions: validQuestions.length > 0 ? validQuestions : fc?.args?.questions || [] },
+        };
+        const resumedReqObj = buildResumedGeminiRequest(origReqObj, normalizedFc, answersPayload);
+        const resumeRes = makeResumeResProxy();
+        resumeAbortController = typeof AbortController === "function" ? new AbortController() : null;
+        if (aborted && resumeAbortController) resumeAbortController.abort();
+        await onResume(resumedReqObj, resumeRes, { signal: resumeAbortController?.signal || null });
+        endRealOnce();
+      } catch {
+        endRealOnce();
+      } finally {
+        resumeAbortController = null;
+        cleanupAbortListeners();
+      }
+    };
+
+    return new Proxy(realRes, {
+      get(target, prop) {
+        if (prop === "writeHead") {
+          return (code, statusMessage, hdrsArg) => {
+            statusCode = Number(code) || 200;
+            const hdrs =
+              hdrsArg && typeof hdrsArg === "object"
+                ? hdrsArg
+                : statusMessage && typeof statusMessage === "object"
+                  ? statusMessage
+                  : {};
+            for (const [k, v] of Object.entries(hdrs)) {
+              if (String(k).toLowerCase() === "content-type") {
+                const ct = String(v || "").toLowerCase();
+                if (ct.includes("text/event-stream")) isSse = true;
+                else if (ct.includes("application/json")) isJson = true;
+              }
+            }
+            if (isJson && statusCode === 200) {
+              // Defer JSON headers until end() in case we pause and resume.
+              return target;
+            }
+            headersSentToReal = true;
+            if (hdrsArg !== undefined) return target.writeHead(code, statusMessage, hdrsArg);
+            if (statusMessage !== undefined) return target.writeHead(code, statusMessage);
+            return target.writeHead(code);
+          };
+        }
+        if (prop === "write") {
+          return (chunk, enc, cb) => {
+            if (statusCode !== 200 || chunk == null) {
+              return target.write(chunk, enc, cb);
+            }
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8");
+            if (isSse) {
+              const filtered = filterSseChunk(buf.toString("utf8"));
+              if (!filtered) return true;
+              return target.write(filtered, "utf8", cb);
+            }
+            if (isJson) {
+              jsonChunks.push(buf);
+              return true;
+            }
+            return target.write(chunk, enc, cb);
+          };
+        }
+        if (prop === "end") {
+          return (chunk, enc, cb) => {
+            if (statusCode !== 200) {
+              cleanupAbortListeners();
+              return endRealOnce(chunk, enc, cb);
+            }
+            if (chunk != null && typeof chunk !== "function") {
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8");
+              if (isSse) {
+                const filtered = filterSseChunk(buf.toString("utf8"));
+                if (filtered) target.write(filtered, "utf8");
+              } else if (isJson) {
+                jsonChunks.push(buf);
+              } else {
+                return endRealOnce(chunk, enc, cb);
+              }
+            }
+            if (statusCode === 200 && isSse && sseBuffer.trim()) {
+              const tail = processSseLine(sseBuffer.replace(/\r$/, ""));
+              sseBuffer = "";
+              if (tail) target.write(tail, "utf8");
+            }
+            if (statusCode === 200 && !isSse && isJson && jsonChunks.length > 0) {
+              const rawBuf = jsonChunks.length === 1 ? jsonChunks[0] : Buffer.concat(jsonChunks);
+              try {
+                const parsed = JSON.parse(rawBuf.toString("utf8"));
+                const { calls, textParts } = extractRawAskUserCallsFromGeminiPayload(parsed);
+                if (calls.length > 0) {
+                  detectedCall = calls[0];
+                } else if (textParts.length > 0) {
+                  const textCalls = extractAskUserCalls(textParts.join(""));
+                  if (textCalls.length > 0) detectedCall = textCalls[0];
+                }
+              } catch {}
+              if (!detectedCall) {
+                if (!headersSentToReal && !target.headersSent) {
+                  headersSentToReal = true;
+                  target.writeHead(200, { "Content-Type": "application/json" });
+                }
+                return endRealOnce(rawBuf);
+              }
+            }
+            if (detectedCall) {
+              void triggerPauseAndResume(detectedCall);
+              return target;
+            }
+            if (heldTagLines.length > 0) {
+              const flushed = heldTagLines.join("");
+              heldTagLines = [];
+              holdingAskTag = false;
+              if (flushed) target.write(flushed, "utf8");
+            }
+            cleanupAbortListeners();
+            return endRealOnce();
+          };
+        }
+        const val = target[prop];
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
   }
 
   // ---- Renderer UI half (flyout picker using live.js/live.css conventions) ----
@@ -728,6 +1102,8 @@
     appendAskUserPromptText,
     injectAskUserQuestionIntoGeminiRequest,
     createQuestionState,
+    extractRawAskUserCallsFromGeminiPayload,
+    wrapResWithAskUserQuestionPause,
     openAskUserQuestionPicker,
     closeAskUserQuestionPicker,
     startAskUserPolling,

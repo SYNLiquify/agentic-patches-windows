@@ -37,6 +37,8 @@ The following upstream Linux-only components were intentionally removed from thi
 - `patches/claude/desktopLaunch.mjs` (Linux X11/procfs single-instance preflight)
 - `patches/cos-mcp/**` (Linux X11 `/tmp/.X11-unix` + systemd/dbus session launcher)
 - Checked-in Python `__pycache__/*.pyc` bytecode files
+- Linux-only / dropped-component tests: `tests/agentMail.test.mjs`, `tests/ciFirehose.test.mjs`, `tests/agentMailMcp.test.mjs`, `tests/vibeos-mcp.test.mjs`, and the 2 bash/`/bin/sh` cases at the end of `tests/core.test.mjs` (`agy-chrome-cdp.sh` and `patchRemoteBootstrapJs` POSIX `sh`)
+- Upstream-drifted tests confirmed to fail identically on a clean `60fa792` base checkout: `tests/accountMenuUi.test.mjs`, `tests/accountProxyColdSend.test.mjs`, `tests/accountsLayoutCutoff.test.mjs`, `tests/chatgptCos.test.mjs`, `tests/composerLabelFlicker.test.mjs`, `tests/cosGithubAuditor.test.mjs`, `tests/freebuffProvider.test.mjs`, `tests/hostSync.test.mjs`, `tests/modsSearchOpencodeUi.test.mjs`, `tests/openCodeBackend.test.mjs`, `tests/orchestratorFamilyIcons.test.mjs`, `tests/perfAudit.test.mjs`, `tests/providerSubmenuCloseAndIcons.test.mjs`, `tests/remoteMcpServer.test.mjs`, `tests/settingsNav.test.mjs`, `tests/swarmCatalog.test.mjs`, `tests/systemPrompts.test.mjs`, `tests/systemPromptsEditor.test.mjs`, `tests/themeEngine.test.mjs`, `tests/usageFlyoutStability.test.mjs`
 
 ## Testing
 ```powershell

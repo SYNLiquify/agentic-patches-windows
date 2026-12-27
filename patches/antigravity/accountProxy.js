@@ -12303,6 +12303,43 @@ class AccountProxyManager {
           parsedGenerateObj = parsedReqObj;
           bodyWasRewritten = true;
         }
+        if (askEnabled) {
+          const origReqSnapshot = JSON.parse(JSON.stringify(parsedReqObj));
+          res = askUserQuestion.wrapResWithAskUserQuestionPause(res, {
+            req,
+            origReqObj: origReqSnapshot,
+            conversationId,
+            modelHint: cleanRequestModel,
+            state: askState,
+            onResume: async (resumedReqObj, resumeRes, resumeOpts = {}) => {
+              const resumedBuf = Buffer.from(JSON.stringify(resumedReqObj), "utf8");
+              const resumeReq = require("stream").Readable.from([resumedBuf]);
+              resumeReq.method = req.method;
+              resumeReq.url = req.url;
+              resumeReq.headers = {
+                ...(req.headers || {}),
+                "content-length": String(resumedBuf.length),
+                "x-agy-ask-user-resume": "1",
+              };
+              resumeReq.socket = req.socket;
+              const sig = resumeOpts?.signal;
+              const onAbortResume = () => {
+                resumeReq.aborted = true;
+                try { resumeReq.emit("aborted"); } catch {}
+                try { resumeReq.destroy(); } catch {}
+              };
+              if (sig) {
+                if (sig.aborted) onAbortResume();
+                else sig.addEventListener("abort", onAbortResume, { once: true });
+              }
+              try {
+                await this.handleProxyRequest(resumeReq, resumeRes, upstreamBase);
+              } finally {
+                if (sig) sig.removeEventListener("abort", onAbortResume);
+              }
+            },
+          });
+        }
       }
 
       if (
@@ -12609,7 +12646,7 @@ class AccountProxyManager {
                 thinkingLevel: pSettings.thinkingLevel,
                 conversationId,
                 req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 skipWriteOnStatus: [401, 402, 403, 409, 410, 429, 500, 502, 503, 504],
                 attempt: 1,
                 onDebugError: this.makeDebugErrorEmitter({
@@ -13682,7 +13719,7 @@ class AccountProxyManager {
               thinkingLevel: pSettings.thinkingLevel,
               conversationId,
               req,
-              res,
+              res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
               skipWriteOnStatus: [],
               attempt: 1,
               onDebugError: this.makeDebugErrorEmitter({

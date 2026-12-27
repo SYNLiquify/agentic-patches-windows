@@ -602,9 +602,10 @@ test("REMOTE_SYNC_PY runs cleanly via python3 stdin and bundles profiles without
     fs.writeFileSync(path.join(geminiDefault, "oauth_creds.json"), '{"access_token":"abc"}');
     fs.writeFileSync(path.join(claudeDir, "CLAUDE.md"), "# Test prompt\n");
 
-    const res = spawnSync("python3", ["-"], {
+    const pyBin = process.platform === "win32" ? "python" : "python3";
+    const res = spawnSync(pyBin, ["-"], {
       input: `${REMOTE_SYNC_PY}\n`,
-      env: { ...process.env, HOME: dir },
+      env: { ...process.env, HOME: dir, USERPROFILE: dir },
       encoding: "utf8",
     });
     assert.equal(res.status, 0, res.stderr);
@@ -1037,11 +1038,12 @@ test("ClaudeAccountPoolManager handles add, remove, switch, 429 auto-rotation, p
     assert.equal(afterRemove.poolCount, 1);
     assert.equal(afterRemove.active, "acct-a");
 
-    // Verify REMOTE_CLAUDE_SYNC_PY executes cleanly via python3
-    const pyRes = spawnSync("python3", ["-"], {
+    // Verify REMOTE_CLAUDE_SYNC_PY executes cleanly via python
+    const pyBin = process.platform === "win32" ? "python" : "python3";
+    const pyRes = spawnSync(pyBin, ["-"], {
       input: REMOTE_CLAUDE_SYNC_PY,
       encoding: "utf8",
-      env: { ...process.env, CLAUDE_ACCOUNT_STATE_DIR: stateDir, HOME: dir },
+      env: { ...process.env, CLAUDE_ACCOUNT_STATE_DIR: stateDir, HOME: dir, USERPROFILE: dir },
     });
     assert.equal(pyRes.status, 0);
     const bundle = JSON.parse(pyRes.stdout);
@@ -2801,8 +2803,9 @@ test("Claude Desktop Cookies SQLite auto-discovers desktop-auto (0600) and bidir
       "con.commit()",
       "con.close()",
     ].join("\n");
+    const pyBin = process.platform === "win32" ? "python" : "python3";
     const pyRes = spawnSync(
-      "python3",
+      pyBin,
       [
         "-c",
         initPy,
@@ -2889,10 +2892,12 @@ test("Claude Desktop Cookies SQLite auto-discovers desktop-auto (0600) and bidir
     assert.equal(devboxDefault.oauth.accessToken, "sk-ant-oat01-devbox-existing-token");
     assert.equal(devboxDesktopAuto.sessionKey, "sk-ant-sid01-fedora-live-desktop-cookie");
     assert.equal(devboxDesktopAuto.lastActiveOrg, "org-uuid-fedora-1234");
-    assert.equal(
-      fs.statSync(path.join(devboxClaudeState, "profiles", "desktop-auto", "session.json")).mode & 0o777,
-      0o600
-    );
+    if (process.platform !== "win32") {
+      assert.equal(
+        fs.statSync(path.join(devboxClaudeState, "profiles", "desktop-auto", "session.json")).mode & 0o777,
+        0o600
+      );
+    }
     const devboxCliCreds = JSON.parse(
       fs.readFileSync(path.join(devboxHome, ".claude", ".credentials.json"), "utf8")
     );
@@ -4145,188 +4150,4 @@ test("mergeAccountStatuses guarantees only one Antigravity profile keeps active:
   const activeAntigravity = merged.profiles.filter((p) => p.active);
   assert.equal(activeAntigravity.length, 1);
   assert.equal(activeAntigravity[0].name, "acct-b");
-});
-
-test("agy-chrome-cdp.sh passes bash -n, writes DevToolsActivePort atomically, and detaches stdin", () => {
-  const scriptPath = path.resolve("patches/antigravity/agy-chrome-cdp.sh");
-  assert.ok(fs.existsSync(scriptPath));
-  const src = fs.readFileSync(scriptPath, "utf8");
-  assert.match(src, /DevToolsActivePort/);
-  assert.match(src, /os\.replace\(tmp,\s*out_path\)/);
-  assert.match(src, /<\/dev\/null/);
-  assert.match(src, /--remote-debugging-address=127\.0\.0\.1/);
-  const check = execFileSync("bash", ["-n", scriptPath], { encoding: "utf8" });
-  assert.equal(check, "");
-});
-
-test("patchRemoteBootstrapJs skips older hub_*.json servers via agy_ver_lt and emits valid POSIX sh", () => {
-  const sampleBootstrap = [
-    "function sh(strings, ...values) {",
-    "  let out = '';",
-    "  for (const [i, chunk] of strings.raw.entries()) {",
-    "    out += chunk.replace(/\\\\\\$\\{/g, () => '${');",
-    "    if (i < values.length) out += values[i];",
-    "  }",
-    "  return out;",
-    "}",
-    "function buildBootstrapScript(agy_version) {",
-    "  return sh`",
-    "agy_main() {",
-    "  agy_version=${agy_version}",
-    "  agy_daemon=$TMP_DAEMON",
-    "  agy_nl='\n'",
-    "  agy_tick=1",
-    "  agy_hb=30",
-    "  agy_rep_pid=",
-    "  agy_uiboot=",
-    "  if [ -z \"$agy_rep_pid\" ] && agy_read_disc && agy_is_ls_pid \"$agy_dpid\"; then",
-    "    agy_emit FALLBACK \"$agy_version\"",
-    "  fi",
-    "}",
-    "agy_exec_ls() {",
-    '  exec \\${agy_ss:+"$agy_ss"} \\${agy_nh:+"$agy_nh"} "$agy_bin" "$@"',
-    "}",
-    "`;",
-    "}",
-  ].join("\n");
-
-  const patched = patchRemoteBootstrapJs(sampleBootstrap);
-  assert.match(patched, /agy_ver_lt\(\)/);
-  assert.match(patched, /agy_jstr "\$agy_hj" lsVersion/);
-  assert.equal(patchRemoteBootstrapJs(patched), patched);
-
-  const buildFn = new Function(`${patched}; return buildBootstrapScript;`)();
-  const rendered242 = buildFn("2.42.0");
-  const shSyntax = spawnSync("/bin/sh", ["-n"], { input: rendered242, encoding: "utf8" });
-  assert.equal(shSyntax.status, 0, shSyntax.stderr);
-
-  const startIdx = rendered242.indexOf('if [ -z "$agy_rep_pid" ] && [ "${AGY_SSH_ISOLATED_LS:-0}" != "1" ]; then');
-  const endIdx = rendered242.indexOf('if [ -z "$agy_rep_pid" ] && agy_read_disc && agy_is_ls_pid "$agy_dpid"; then');
-  assert.ok(startIdx !== -1 && endIdx > startIdx);
-  const hubSnippetSh = rendered242.slice(startIdx, endIdx);
-
-  const verCases = [
-    ["2.41.1", "2.42.0", 0],
-    ["2.9.0", "2.10.0", 0],
-    ["2.41", "2.41.1", 0],
-    ["2.41.08", "2.41.9", 0],
-    ["2.42.0", "2.42.0", 1],
-    ["2.42.1", "2.42.0", 1],
-    ["2.41.3", "0.0.0", 1],
-    ["0.0.0", "2.42.0", 1],
-    ["dev-1", "2.42.0", 1],
-    ["2.41.3", "dev-1", 1],
-  ];
-  const verMatch = rendered242.match(/agy_ver_lt\(\)\s*\{[\s\S]*?\n    \}/);
-  assert.ok(verMatch, "agy_ver_lt function missing from rendered script");
-  for (const [a, b, expected] of verCases) {
-    const res = spawnSync("/bin/sh", ["-c", `${verMatch[0]}\nagy_ver_lt "$1" "$2"`, "sh", a, b], {
-      encoding: "utf8",
-    });
-    assert.equal(res.status, expected, `agy_ver_lt(${a}, ${b}) expected ${expected}, got ${res.status} (${res.stderr})`);
-  }
-
-  const tmpDir = makeTempDir();
-  try {
-    fs.writeFileSync(
-      path.join(tmpDir, "hub_41669.json"),
-      JSON.stringify({
-        pid: process.pid,
-        httpsPort: 46825,
-        httpPort: 41669,
-        lsVersion: "2.41.1",
-        csrfToken: "tok-123",
-      })
-    );
-
-    const runHubCase = (clientVersion) => {
-      const driver = [
-        `agy_version=${clientVersion}`,
-        `agy_daemon='${tmpDir}'`,
-        "agy_appdir=antigravity",
-        "agy_rep_pid=",
-        "agy_uiboot=",
-        "agy_tick=1",
-        "agy_hb=30",
-        "agy_nl='\n'",
-        "agy_emit() { printf '%s:%s\\n' \"$1\" \"$2\"; }",
-        "agy_is_ls_pid() { [ \"$1\" = \"$$\" ] || kill -0 \"$1\" 2>/dev/null; }",
-        "agy_read_disc() { return 0; }",
-        "agy_dpid=999999",
-        "sleep() { return 1; }",
-        "agy_jnum() {",
-        "  agy_v=$(node -e \"const o=JSON.parse(process.argv[1]); process.stdout.write(String(o[process.argv[2]] ?? ''))\" \"$1\" \"$2\")",
-        "  [ -n \"$agy_v\" ]",
-        "}",
-        "agy_jstr() { agy_jnum \"$1\" \"$2\"; }",
-        "run_case() {",
-        hubSnippetSh,
-        "  echo 'REACHED_FALLBACK'",
-        "}",
-        "run_case",
-      ].join("\n");
-      const res = spawnSync("/bin/sh", ["-c", driver], { encoding: "utf8" });
-      assert.equal(res.status, 0, res.stderr);
-      return res.stdout;
-    };
-
-    const out242 = runHubCase("2.42.0");
-    assert.doesNotMatch(out242, /^READY:/m);
-    assert.match(out242, /REACHED_FALLBACK/);
-
-    const out2411 = runHubCase("2.41.1");
-    assert.match(out2411, /^READY:\{.*"lspPort":0\}/m);
-    assert.doesNotMatch(out2411, /REACHED_FALLBACK/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-
-  const realOrigAsar = "/home/dev/Applications/Antigravity-2.0/resources/app.asar.orig";
-  if (fs.existsSync(realOrigAsar)) {
-    const parsed = readAsar(realOrigAsar);
-    const readAsarText = (relPath) => {
-      let node = parsed.header;
-      for (const part of relPath.split("/")) node = node?.files?.[part];
-      assert.ok(node, `missing ${relPath} in ${realOrigAsar}`);
-      const off = parsed.dataOffset + Number(node.offset);
-      return parsed.raw.subarray(off, off + Number(node.size)).toString("utf8");
-    };
-    const asarCache = new Map();
-    const customRequire = (id) => {
-      if (!id.startsWith(".")) return require(id);
-      const rel = path.posix.normalize(path.posix.join("dist/remote", `${id}.js`));
-      if (asarCache.has(rel)) return asarCache.get(rel);
-      const mod = { exports: {} };
-      asarCache.set(rel, mod.exports);
-      new Function("module", "exports", "require", readAsarText(rel))(mod, mod.exports, customRequire);
-      asarCache.set(rel, mod.exports);
-      return mod.exports;
-    };
-    const origSrc = readAsarText("dist/remote/bootstrapScript.js");
-    const patchedReal = patchRemoteBootstrapJs(origSrc);
-    const realBootMod = { exports: {} };
-    new Function("module", "exports", "require", patchedReal)(realBootMod, realBootMod.exports, customRequire);
-    const realSh = realBootMod.exports.buildBootstrapScript({
-      marker: "0123456789abcdef0123456789abcdef",
-      version: "2.42.0",
-      appDataDir: "antigravity",
-      discoveryFileName: customRequire("./bootstrapProtocol").discoveryFileNameFor("test"),
-      artifacts: {
-        x64: { url: "https://example.com/x64.tar.gz" },
-        arm64: { url: "https://example.com/arm64.tar.gz" },
-      },
-      lsArgs: [
-        "--app_data_dir",
-        "antigravity",
-        "--override_ide_version",
-        "2.42.0",
-        "--workspace_id",
-        "test",
-        "--csrf_token",
-        "tok",
-      ],
-    });
-    const realCheck = spawnSync("/bin/sh", ["-n"], { input: realSh, encoding: "utf8" });
-    assert.equal(realCheck.status, 0, realCheck.stderr);
-  }
 });
