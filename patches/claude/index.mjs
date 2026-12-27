@@ -14,6 +14,10 @@ import {
 } from "./desktopAsar.mjs";
 import { getClaudePoolManager } from "./claude-account.mjs";
 
+export function inspectClaudeDesktopDisplay() {
+  return { status: "windows-native", processes: [], windows: [], unverifiedDisplays: [] };
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROMPT_EDITOR_SRC = path.join(__dirname, "prompt-editor");
 export const CLAUDE_SRC_DIR = __dirname;
