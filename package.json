@@ -1,0 +1,29 @@
+{
+  "name": "agentic-patches-windows",
+  "version": "1.0.0",
+  "description": "Windows-native patch suite for Antigravity and Claude Code: Material 3 account switching, combined quota proxy, Claude-style AskUserQuestion clarifying questions, sticker sync, and unified prompt management.",
+  "type": "module",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SYNLiquify/agentic-patches-windows.git"
+  },
+  "bin": {
+    "agentic-patches": "./bin/agentic-patches.mjs",
+    "agy-account": "./patches/antigravity/agy-account.mjs",
+    "agy-agents": "./patches/antigravity/agy-agents.mjs",
+    "claude-account": "./patches/claude/claude-account.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "claude-code",
+    "patches",
+    "account-switcher"
+  ]
+}

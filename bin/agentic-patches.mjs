@@ -1,0 +1,587 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { getConfigFilePath, loadConfig, writeJsonAtomic } from "../core/config.mjs";
+import { getAntigravityPatchDir, getConfigDir, getDataDir, getPlatform } from "../core/platform.mjs";
+import { getPromptSyncStatus, splitMarkdownSections, syncPrompts } from "../core/prompt-sync.mjs";
+import { auditStickers, ensureSticker, loadManifest, syncAllStickers } from "../core/stickers.mjs";
+import { checkForUpdates, updateFromGitHub } from "../core/updater.mjs";
+import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
+import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
+import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
+import { applyClaudePatches, getClaudeStatus, inspectClaudeDesktopDisplay, restoreClaudePatches } from "../patches/claude/index.mjs";
+import { applyOpenCodePatches, getOpenCodeStatus, restoreOpenCodePatches } from "../patches/opencode/index.mjs";
+import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
+import { runBridgeCli } from "../patches/host-desktop-mcp/bridge.mjs";
+import { registerHostDesktopMcp } from "../patches/host-desktop-mcp/index.mjs";
+import { runDiagBridgeCli } from "../patches/host-diag-mcp/bridge.mjs";
+import {
+  getHostDiagBridgeServiceStatus,
+  installHostDiagBridgeService,
+  registerHostDiagMcp,
+  uninstallHostDiagBridgeService,
+} from "../patches/host-diag-mcp/index.mjs";
+import { registerElectronChatMcp } from "../patches/electron-chat-mcp/index.mjs";
+import { getVibeosConnectorConfig, registerVibeosMcp } from "../patches/vibeos-mcp/index.mjs";
+import { createHttpServer as createVibeosHttpServer, fetchToolCatalogue as fetchVibeosToolCatalogue } from "../patches/vibeos-mcp/server.mjs";
+
+function printHelp() {
+  console.log(`agentic-patches - Cross-platform patch manager for Antigravity, Claude and OpenCode
+
+Usage:
+  agentic-patches status [--json]
+  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls]
+  agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
+  agentic-patches update [--check]
+  agentic-patches mods [status|off|on|enable <id>|disable <id>]
+
+  agentic-patches sticker list
+  agentic-patches sticker get <id|emoji|gif> [--out <path>]
+  agentic-patches sticker sync [--mirror-legacy]
+  agentic-patches sticker audit [--fix]
+
+  agentic-patches prompt status [--json]
+  agentic-patches prompt diff
+  agentic-patches prompt sync [--from claude|antigravity|auto] [--dry-run]
+
+  agentic-patches accounts status
+  agentic-patches accounts setup --remote <host> [--user <user>] [--port <port>] [--sync-claude]
+  agentic-patches accounts setup --local
+  agentic-patches accounts sync
+  agentic-patches accounts add [name]
+  agentic-patches accounts remove <name>
+  agentic-patches accounts save <name>
+
+  agentic-patches agy-account <status|list|switch|usage|auto-switch> ...
+  agentic-patches agy-agents <list|get|whoami|send> ...
+  agentic-patches claude-account <status|list|add|remove|switch|usage|sync> ...
+  agentic-patches host-desktop <bridge|register> [--port 17420] [--tunnel <host>]
+  agentic-patches host-diag <bridge|register|install-service|uninstall-service|status> [--port 17421] [--tunnel <host>] [--notify-conv <convId>]
+  agentic-patches vibeos-mcp <register|serve|connector|status> [--host 127.0.0.1] [--port 8799] [--public-url <url>]
+`);
+}
+
+function getFlagValue(argv, flag) {
+  const idx = argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < argv.length) return argv[idx + 1];
+  return null;
+}
+
+async function cmdStatus(argv) {
+  const asJson = argv.includes("--json");
+  const cfg = loadConfig();
+  const antigravity = getAntigravityStatus();
+  const claude = getClaudeStatus();
+  const claudeDisplay = inspectClaudeDesktopDisplay();
+  const opencode = getOpenCodeStatus();
+  const prompt = getPromptSyncStatus();
+  const stickers = await auditStickers({ fix: false });
+
+  const payload = {
+    platform: getPlatform(),
+    configDir: getConfigDir(),
+    dataDir: getDataDir(),
+    antigravity,
+    claude,
+    claudeDisplay,
+    opencode,
+    prompt,
+    stickers: {
+      checked: stickers.checked,
+      valid: stickers.valid,
+      mismatchedCount: stickers.mismatched.length,
+      clean: stickers.clean,
+    },
+    repo: cfg.repo,
+  };
+
+  if (asJson) {
+    console.log(JSON.stringify(payload, null, 2));
+    return 0;
+  }
+
+  console.log(`Platform: ${payload.platform} | Repo: ${cfg.repo}`);
+  console.log(`Antigravity patch dir: ${antigravity.patchDir}`);
+  for (const inst of antigravity.installations) {
+    console.log(
+      `  ASAR: ${inst.asarPath} (${inst.asar.patched ? "patched" : "unpatched"}, orig=${inst.asar.hasOrigBackup})`
+    );
+    console.log(`  LS:   ${inst.languageServer?.lsPath || "none"} (${inst.languageServer?.status || "unknown"})`);
+  }
+  if (antigravity.installations.length === 0) {
+    console.log("  No Antigravity installation found on standard paths.");
+  }
+  console.log(
+    `Claude Code: root=${claude.claudeRootExists}, prompt-editor=${claude.promptEditorInstalled ? "installed" : "missing"}, enabled=${claude.promptEditorEnabled}`
+  );
+  for (const inst of claude.desktopInstallations || []) {
+    console.log(
+      `  Claude Desktop ASAR: ${inst.asarPath} (${inst.asar.patched ? "patched" : "unpatched"}, bak=${inst.asar.hasBackup})`
+    );
+  }
+  if (claudeDisplay.status === "cross-display-singleton") {
+    const elsewhere = claudeDisplay.windows.filter((window) => window.display !== claudeDisplay.targetDisplay);
+    const displayLabels = [...new Set(elsewhere.map((window) => window.display))].join(", ");
+    console.log(
+      `  Claude Desktop window is on ${displayLabels}, not ${claudeDisplay.targetDisplay}; launching here activates that other display.`
+    );
+  }
+  for (const inst of opencode.desktopInstallations || []) {
+    console.log(`  OpenCode Desktop ASAR: ${inst.asarPath} (gui=${inst.guiSupported ? "supported" : "unavailable"})`);
+  }
+  console.log(`OpenCode Desktop plugin: ${opencode.installed ? "installed" : "not installed"}`);
+  console.log(
+    `Prompt sync: inSync=${prompt.inSync}, newer=${prompt.newer} (claude=${prompt.claude.exists}, antigravity=${prompt.antigravity.exists})`
+  );
+  console.log(
+    `Stickers: checked=${stickers.checked}, valid=${stickers.valid}, mismatched=${stickers.mismatched.length}`
+  );
+  return 0;
+}
+
+async function cmdApply(argv) {
+  const liveOnly = argv.includes("--live-only");
+  const agyOnly = argv.includes("--antigravity-only");
+  const claudeOnly = argv.includes("--claude-only");
+  const opencodeOnly = argv.includes("--opencode-only");
+  const skipLs = argv.includes("--skip-ls");
+  if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
+    throw new Error("Choose only one of --antigravity-only, --claude-only or --opencode-only");
+  }
+
+  const results = {};
+  if (!claudeOnly && !opencodeOnly) {
+    results.antigravity = applyAntigravityPatches({ liveOnly, skipLs });
+  }
+  if (!agyOnly && !opencodeOnly) {
+    results.claude = applyClaudePatches({ liveOnly });
+  }
+  if (!agyOnly && !claudeOnly) {
+    try {
+      results.opencode = applyOpenCodePatches();
+    } catch (err) {
+      if (opencodeOnly) throw err;
+      results.opencode = {
+        applied: false,
+        supported: false,
+        skipped: true,
+        error: String(err?.message || err),
+      };
+    }
+  }
+  if (!claudeOnly && !opencodeOnly) {
+    try {
+      const stickerDir = path.join(getAntigravityPatchDir(), "stickers");
+      const stickersJsonPath = path.join(stickerDir, "stickers.json");
+      fs.mkdirSync(stickerDir, { recursive: true });
+      const manifest = loadManifest();
+      const flatMap = {};
+      let missingCount = 0;
+      for (const item of Object.values(manifest.stickers || {})) {
+        flatMap[String(item.id)] = { emoji: item.emoji, gif: item.gif, url: item.url, sha256: item.sha256 };
+        if (!fs.existsSync(path.join(stickerDir, item.gif))) missingCount += 1;
+      }
+      fs.writeFileSync(stickersJsonPath, `${JSON.stringify(flatMap, null, 2)}\n`);
+      if (missingCount > 0 && !liveOnly) {
+        await syncAllStickers({ mirrorDirs: [stickerDir], writeStickersJsonTo: stickersJsonPath });
+      }
+      results.stickers = { dir: stickerDir, manifestPath: stickersJsonPath, missingAfter: missingCount === 0 ? 0 : "synced" };
+    } catch (err) {
+      results.stickers = { error: String(err?.message || err) };
+    }
+  }
+  if (!opencodeOnly) {
+    results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
+    results.hostDiagMcp = registerHostDiagMcp({ includeClaude: !agyOnly });
+    try {
+      results.hostDiagMcp.service = installHostDiagBridgeService();
+    } catch (err) {
+      results.hostDiagMcp.service = {
+        installed: false,
+        error: String(err?.message || err),
+      };
+    }
+    results.electronChatMcp = registerElectronChatMcp({ includeClaude: !agyOnly });
+    results.vibeosMcp = registerVibeosMcp({ includeClaude: !agyOnly });
+  }
+  const cfg = loadConfig();
+  if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly) {
+    results.prompt = syncPrompts({ from: cfg.promptSync.mode || "auto" });
+  }
+  console.log(JSON.stringify(results, null, 2));
+  return 0;
+}
+
+async function cmdRestore(argv) {
+  const agyOnly = argv.includes("--antigravity-only");
+  const claudeOnly = argv.includes("--claude-only");
+  const opencodeOnly = argv.includes("--opencode-only");
+  if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
+    throw new Error("Choose only one patch target");
+  }
+  const results = {};
+  if (!claudeOnly && !opencodeOnly) {
+    results.antigravity = restoreAntigravityPatches();
+  }
+  if (!agyOnly && !opencodeOnly) {
+    results.claude = restoreClaudePatches();
+  }
+  if (!agyOnly && !claudeOnly) {
+    results.opencode = restoreOpenCodePatches();
+  }
+  console.log(JSON.stringify(results, null, 2));
+  return 0;
+}
+
+const KNOWN_MOD_IDS = [
+  "accountSwitcher",
+  "neonModelLock",
+  "darcyIdentity",
+  "customTheme",
+  "snowEffect",
+  "onboardingBypass",
+  "instantSettings",
+  "multiMonitor",
+  "browserTabBar",
+  "tabAutocomplete",
+  "personaMod",
+  "modelFallback",
+  "orchestratorQuotaFallback",
+  "tokenmaxxing",
+  "voiceAgent",
+];
+
+/** Read and edit the mod switches. With every mod off, Antigravity starts as stock after a restart. */
+async function cmdMods(argv) {
+  const file = getConfigFilePath();
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs.readFileSync(file, "utf8")) || {};
+  } catch {}
+  const mods = { ...(cfg.mods && typeof cfg.mods === "object" ? cfg.mods : {}) };
+  const sub = argv[0] || "status";
+  const id = argv[1];
+  const needId = () => {
+    if (!KNOWN_MOD_IDS.includes(id)) {
+      throw new Error(`Unknown mod "${id || ""}". Known: ${KNOWN_MOD_IDS.join(", ")}`);
+    }
+  };
+  if (sub === "off") {
+    for (const k of KNOWN_MOD_IDS) mods[k] = false;
+  } else if (sub === "on") {
+    for (const k of KNOWN_MOD_IDS) mods[k] = true;
+    delete cfg.patchesEnabled;
+  } else if (sub === "enable") {
+    needId();
+    mods[id] = true;
+  } else if (sub === "disable") {
+    needId();
+    mods[id] = false;
+  } else if (sub !== "status") {
+    throw new Error(`Unknown mods subcommand: ${sub}`);
+  }
+  if (sub !== "status") {
+    cfg.mods = mods;
+    writeJsonAtomic(file, cfg, 0o600);
+  }
+  const allOff = KNOWN_MOD_IDS.every((k) => mods[k] === false) || cfg.patchesEnabled === false;
+  for (const k of KNOWN_MOD_IDS) console.log(`${mods[k] === false ? "off" : "on "}  ${k}`);
+  console.log(
+    allOff
+      ? "\nPatches stand down at the next Antigravity restart (stock proxy, auth, model list)."
+      : "\nPatches stay active. Turn every mod off to run Antigravity as stock."
+  );
+  return 0;
+}
+
+async function cmdUpdate(argv) {
+  if (argv.includes("--check")) {
+    const check = await checkForUpdates();
+    console.log(JSON.stringify(check, null, 2));
+    return 0;
+  }
+  const upd = await updateFromGitHub();
+  const forceApply = argv.includes("--force") || upd.updated;
+  if (forceApply) {
+    // Spawn a fresh Node process so the newly pulled core/asar.mjs and patches are loaded,
+    // and run full apply (not liveOnly) so upgraded ASAR hooks rebuild cleanly from .orig.
+    const selfPath = fileURLToPath(import.meta.url);
+    const applyRes = spawnSync(process.execPath, [selfPath, "apply"], {
+      stdio: "inherit",
+    });
+    if (applyRes.status !== 0) {
+      throw new Error(`Post-update apply exited with status ${applyRes.status}`);
+    }
+  }
+  console.log(JSON.stringify(upd, null, 2));
+  return 0;
+}
+
+async function cmdSticker(argv) {
+  const sub = argv[0] || "list";
+  const manifest = loadManifest();
+  if (sub === "list") {
+    for (const s of Object.values(manifest.stickers)) {
+      console.log(`${String(s.id).padStart(2, " ")}  ${s.emoji}  ${s.gif}  ${s.sha256.slice(0, 12)}`);
+    }
+    return 0;
+  }
+  if (sub === "get") {
+    const id = argv[1];
+    if (!id) throw new Error("Usage: agentic-patches sticker get <id|emoji|gif> [--out <path>]");
+    const outPath = getFlagValue(argv, "--out");
+    const res = await ensureSticker(id, { outPath });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (sub === "sync") {
+    const mirrorDirs = [path.join(getAntigravityPatchDir(), "stickers")];
+    if (argv.includes("--mirror-legacy") && fs.existsSync(path.join(process.env.HOME || "", "NekoWaifu-gif"))) {
+      mirrorDirs.push(path.join(process.env.HOME || "", "NekoWaifu-gif"));
+    }
+    const items = await syncAllStickers({ mirrorDirs });
+    console.log(JSON.stringify({ synced: items.length, mirrorDirs }, null, 2));
+    return 0;
+  }
+  if (sub === "audit") {
+    const fix = argv.includes("--fix");
+    const report = await auditStickers({ fix });
+    console.log(JSON.stringify(report, null, 2));
+    return report.clean ? 0 : 2;
+  }
+  throw new Error(`Unknown sticker subcommand: ${sub}`);
+}
+
+async function cmdPrompt(argv) {
+  const sub = argv[0] || "status";
+  if (sub === "status") {
+    const status = getPromptSyncStatus();
+    console.log(JSON.stringify(status, null, 2));
+    return 0;
+  }
+  if (sub === "diff") {
+    const status = getPromptSyncStatus();
+    if (!status.claude.exists || !status.antigravity.exists) {
+      console.log(JSON.stringify(status, null, 2));
+      return 0;
+    }
+    const claudeText = fs.readFileSync(status.claudePath, "utf8");
+    const agyText = fs.readFileSync(status.antigravityPath, "utf8");
+    const cMap = new Map(splitMarkdownSections(claudeText).map((s) => [s.heading, s.text]));
+    const aMap = new Map(splitMarkdownSections(agyText).map((s) => [s.heading, s.text]));
+    const headings = new Set([...cMap.keys(), ...aMap.keys()]);
+    for (const h of headings) {
+      const inC = cMap.has(h);
+      const inA = aMap.has(h);
+      if (inC && !inA) console.log(`[claude-only] ${h}`);
+      else if (!inC && inA) console.log(`[antigravity-only] ${h}`);
+      else if (cMap.get(h) !== aMap.get(h)) console.log(`[modified] ${h}`);
+    }
+    return 0;
+  }
+  if (sub === "sync") {
+    const from = getFlagValue(argv, "--from") || "auto";
+    const dryRun = argv.includes("--dry-run");
+    const res = syncPrompts({ from, dryRun });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  throw new Error(`Unknown prompt subcommand: ${sub}`);
+}
+
+async function cmdAccounts(argv) {
+  const require = createRequire(import.meta.url);
+  const { getManager } = require("../patches/antigravity/accountProxy.js");
+  const mgr = getManager();
+  const sub = argv[0] || "status";
+
+  if (sub === "status") {
+    const cfg = mgr.getAgenticConfig();
+    const status = mgr.getStatus();
+    console.log(
+      JSON.stringify(
+        {
+          accountMode: cfg.accountMode,
+          remoteSync: cfg.remoteSync,
+          identity: cfg.identity,
+          status,
+        },
+        null,
+        2
+      )
+    );
+    return 0;
+  }
+
+  if (sub === "setup") {
+    const remoteHost = getFlagValue(argv, "--remote");
+    const isLocal = argv.includes("--local");
+    if (remoteHost) {
+      const user = getFlagValue(argv, "--user") || "";
+      const portRaw = getFlagValue(argv, "--port");
+      const sshPort = portRaw ? Number(portRaw) || 22 : 22;
+      const syncClaude = argv.includes("--no-claude") ? false : true;
+      const res = await mgr.syncRemoteProfiles({ host: remoteHost, user, sshPort, syncClaude, enabled: true });
+      console.log(JSON.stringify(res, null, 2));
+      return 0;
+    }
+    if (isLocal) {
+      const cfg = mgr.saveAgenticConfig({
+        accountMode: "local",
+        remoteSync: { enabled: false },
+      });
+      console.log(JSON.stringify(cfg, null, 2));
+      return 0;
+    }
+    throw new Error("Usage: agentic-patches accounts setup --remote <host> | --local");
+  }
+
+  if (sub === "sync") {
+    const host = getFlagValue(argv, "--remote");
+    const res = await mgr.syncRemoteProfiles(host ? { host } : {});
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+
+  if (sub === "add" || sub === "save") {
+    const name = argv[1] || "default";
+    const status = mgr.getStatus();
+    const existing = status.profiles.find((p) => p.name === name);
+    if (sub === "add" && existing && existing.hasCredentials && !existing.inPool) {
+      const nextStatus = mgr.enableProfile(name);
+      console.log(JSON.stringify({ added: name, via: "enable", status: nextStatus }, null, 2));
+      return 0;
+    }
+    const res = await mgr.saveLocalProfile(name);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+
+  if (sub === "remove") {
+    const name = argv[1];
+    if (!name) throw new Error("Usage: agentic-patches accounts remove <profile-name>");
+    const nextStatus = mgr.removeProfile(name);
+    console.log(JSON.stringify({ removed: name, status: nextStatus }, null, 2));
+    return 0;
+  }
+
+  if (sub === "proxy") {
+    return runAgyAccount(argv);
+  }
+
+  throw new Error(`Unknown accounts subcommand: ${sub}`);
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  if (!cmd || cmd === "--help" || cmd === "-h") {
+    printHelp();
+    return 0;
+  }
+  const rest = argv.slice(1);
+  if (cmd === "status") return cmdStatus(rest);
+  if (cmd === "apply") return cmdApply(rest);
+  if (cmd === "restore") return cmdRestore(rest);
+  if (cmd === "update") return cmdUpdate(rest);
+  if (cmd === "mods" || cmd === "mod") return cmdMods(rest);
+  if (cmd === "sticker" || cmd === "stickers") return cmdSticker(rest);
+  if (cmd === "prompt" || cmd === "prompts") return cmdPrompt(rest);
+  if (cmd === "accounts" || cmd === "account") return cmdAccounts(rest);
+  if (cmd === "agy-account") return runAgyAccount(rest);
+  if (cmd === "agy-agents") return runAgyAgents(rest);
+  if (cmd === "claude-account") return runClaudeAccount(rest);
+  if (cmd === "host-desktop") {
+    const sub = rest[0] || "register";
+    if (sub === "bridge") return runBridgeCli(rest.slice(1));
+    if (sub === "register") {
+      console.log(JSON.stringify(registerHostDesktopMcp(), null, 2));
+      return 0;
+    }
+    throw new Error(`Unknown host-desktop subcommand: ${sub}`);
+  }
+  if (cmd === "host-diag") {
+    const sub = rest[0] || "register";
+    if (sub === "bridge") return runDiagBridgeCli(rest.slice(1));
+    if (sub === "register") {
+      console.log(JSON.stringify(registerHostDiagMcp(), null, 2));
+      return 0;
+    }
+    if (sub === "install-service") {
+      const subArgs = rest.slice(1);
+      const tIdx = subArgs.indexOf("--tunnel");
+      const pIdx = subArgs.indexOf("--port");
+      const tunnelHost = tIdx !== -1 && subArgs[tIdx + 1] ? subArgs[tIdx + 1] : undefined;
+      const port = pIdx !== -1 && subArgs[pIdx + 1] ? Number(subArgs[pIdx + 1]) : undefined;
+      console.log(JSON.stringify(installHostDiagBridgeService({ tunnelHost, port, force: true }), null, 2));
+      return 0;
+    }
+    if (sub === "uninstall-service") {
+      console.log(JSON.stringify(uninstallHostDiagBridgeService(), null, 2));
+      return 0;
+    }
+    if (sub === "status") {
+      console.log(JSON.stringify(getHostDiagBridgeServiceStatus(), null, 2));
+      return 0;
+    }
+    throw new Error(`Unknown host-diag subcommand: ${sub}`);
+  }
+  if (cmd === "vibeos-mcp") {
+    const sub = rest[0] || "register";
+    const subArgs = rest.slice(1);
+    if (sub === "register") {
+      const baseUrl = getFlagValue(subArgs, "--base-url") || undefined;
+      const tokenFile = getFlagValue(subArgs, "--token-file") || undefined;
+      const owner = getFlagValue(subArgs, "--owner") || undefined;
+      console.log(JSON.stringify(registerVibeosMcp({ baseUrl, tokenFile, owner }), null, 2));
+      return 0;
+    }
+    if (sub === "connector") {
+      const host = getFlagValue(subArgs, "--host") || undefined;
+      const portRaw = getFlagValue(subArgs, "--port");
+      const port = portRaw ? Number(portRaw) : undefined;
+      const publicUrl = getFlagValue(subArgs, "--public-url") || undefined;
+      console.log(JSON.stringify(getVibeosConnectorConfig({ host, port, publicUrl }), null, 2));
+      return 0;
+    }
+    if (sub === "status") {
+      const catalogue = await fetchVibeosToolCatalogue();
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            toolCount: catalogue.count,
+            source: catalogue.source,
+            connector: getVibeosConnectorConfig(),
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+    if (sub === "serve") {
+      const host = getFlagValue(subArgs, "--host") || undefined;
+      const portRaw = getFlagValue(subArgs, "--port");
+      const port = portRaw ? Number(portRaw) : undefined;
+      const publicUrl = getFlagValue(subArgs, "--public-url") || undefined;
+      const server = createVibeosHttpServer({ host, port, publicUrl });
+      const state = await server.start();
+      console.log(JSON.stringify(state, null, 2));
+      await new Promise(() => {});
+    }
+    throw new Error(`Unknown vibeos-mcp subcommand: ${sub}`);
+  }
+  throw new Error(`Unknown command: ${cmd}`);
+}
+
+main().then(
+  (code) => process.exit(code),
+  (err) => {
+    console.error(`error: ${err?.message || err}`);
+    process.exit(1);
+  }
+);

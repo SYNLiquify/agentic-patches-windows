@@ -1,0 +1,44 @@
+# agentic-patches-windows
+
+Windows-native distribution of [Fracital/agentic-patches](https://github.com/Fracital/agentic-patches) for Antigravity and Claude Code.
+
+> **Linux support lives in the upstream repo** (`Fracital/agentic-patches`). This repository is strictly Windows-only (PowerShell installer, `%LOCALAPPDATA%\antigravity-patch` runtime paths, `python` instead of `python3`, Win32 `.mjs`/`.cmd` execution, and zero Linux shell/systemd/X11/ELF64 code).
+
+## Requirements
+- Windows 10/11
+- Node.js 18+ (`node` in `PATH`)
+- Python 3 (`python` in `PATH`, optional for local SQLite cookie discovery)
+- Antigravity installed under `%LOCALAPPDATA%\Programs\antigravity`
+
+## Quick Install (PowerShell)
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Or re-apply directly from a local checkout:
+```powershell
+node .\bin\agentic-patches.mjs apply
+```
+
+Restart Antigravity fully after applying so both the renderer bundle (`%LOCALAPPDATA%\antigravity-patch\live.js`) and the local account proxy (`accountProxy.js`, `personaMod.js`, `askUserQuestion.js`) reload cleanly.
+
+## Features Included
+- **Claude-style Clarifying Questions (`ask_user_question` / `AskUserQuestion`)**: Universal proxy tool injection + system prompt awareness across all providers (Gemini, MiniMax, DeepSeek, Kali Neon/Helium, Claude, ChatGPT, AI Studio, OpenCode, Freebuff) and all roles (direct, orchestrator, subagents), with an in-app glass flyout picker (2-4 recommended preset options + free-text custom answer + round cap of 2).
+- **Windows Model Switcher & Orchestrator Stability**: Fixed Kali Neon/Helium base-model flyout hover hijack, scoped orchestrator effort selection, new-thread orchestrator promotion, and aligned 10-minute pending variant TTLs.
+- **Windows Tab Strip & Pinning**: Fixed `Running`/`Idle` sidebar section boundaries so pinning one chat only pins that chat, synced unpin/archive/delete deltas to `__agyConversationStore` + multi-monitor bridge, and pruned stale `knownPinnedTabs`.
+- **Windows-Native Path, URI & MCP Fixes**: Fixed Windows `file://` image/workspace URIs, `python` + `pathlib.Path(p).as_uri()` SQLite readers, Win32 `.cmd`/`.mjs` execution in Remote MCP & Electron Chat MCP, `%LOCALAPPDATA%` sticker discovery, and `where.exe` Freebuff CLI detection.
+
+## Dropped Linux-Only Components
+The following upstream Linux-only components were intentionally removed from this Windows-only distribution:
+- `install.sh`, `tools/agent-mail`, `patches/kali-mcp/run.sh`, `patches/voice-agent/install-*.sh` (POSIX bash installers/wrappers)
+- `patches/antigravity/agy-chrome-cdp.sh` (Linux Chrome CDP launcher)
+- `patches/antigravity/patch_ls_cross_project.mjs`, `patch_ls_custom_models.mjs`, `patch_ls_oauth_endpoint.mjs` (Linux ELF64 x86_64 binary patchers)
+- `patches/antigravity/agyHost/**` (Linux systemd host daemon)
+- `patches/claude/desktopLaunch.mjs` (Linux X11/procfs single-instance preflight)
+- `patches/cos-mcp/**` (Linux X11 `/tmp/.X11-unix` + systemd/dbus session launcher)
+- Checked-in Python `__pycache__/*.pyc` bytecode files
+
+## Testing
+```powershell
+npm test
+```
