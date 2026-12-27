@@ -3,7 +3,7 @@ import os from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch } from "../../core/asar.mjs";
+import { applyAsarPatch, inspectAsarStatus, readAsar, restoreAsarPatch } from "../../core/asar.mjs";
 import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
 import { registerMcpBridge } from "../bridge/index.mjs";
 
@@ -369,6 +369,35 @@ export function registerKaliMcp(opts = {}) {
   return { filePath, serverName, updated: true, preserved: false };
 }
 
+function checkAsarCustomPatchesSkew(asarPath, repoCustomPatchesPath) {
+  try {
+    if (!fs.existsSync(asarPath) || !fs.existsSync(repoCustomPatchesPath)) return null;
+    const parsed = readAsar(asarPath);
+    const entry = parsed.header?.files?.dist?.files?.["customPatches.js"];
+    if (!entry) {
+      return { drifted: true, reason: "dist/customPatches.js missing from app.asar", missingCapabilities: [] };
+    }
+    const asarBuf = parsed.raw.subarray(
+      parsed.dataOffset + Number(entry.offset),
+      parsed.dataOffset + Number(entry.offset) + Number(entry.size)
+    );
+    const repoBuf = fs.readFileSync(repoCustomPatchesPath);
+    if (asarBuf.equals(repoBuf)) return { drifted: false, missingCapabilities: [] };
+    const asarTxt = asarBuf.toString("utf8");
+    const repoTxt = repoBuf.toString("utf8");
+    const trackedCaps = ["__agySupportsAskUserAuth", "x-agy-ask-user-token", "askUserQuestion.js"];
+    const missingCapabilities = trackedCaps.filter((cap) => repoTxt.includes(cap) && !asarTxt.includes(cap));
+    return {
+      drifted: true,
+      asarBytes: asarBuf.length,
+      repoBytes: repoBuf.length,
+      missingCapabilities,
+    };
+  } catch (err) {
+    return { drifted: true, reason: err?.message || String(err), missingCapabilities: [] };
+  }
+}
+
 /** Apply Antigravity runtime files + app.asar hooks + language_server ELF patches. */
 export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
@@ -404,10 +433,6 @@ export function applyAntigravityPatches(opts = {}) {
         asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
       } catch (err) {
         if (opts.asarPath) throw err;
-        console.warn(
-          `[antigravity] WARNING: app.asar (${inst.asarPath}) could not be rebuilt (${err.message}). ` +
-            `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' so app.asar/dist/customPatches.js stays in sync.`
-        );
         asarResults.push({
           status: "error",
           asarPath: inst.asarPath,
@@ -418,10 +443,18 @@ export function applyAntigravityPatches(opts = {}) {
       try {
         patchChromeDevtoolsBrowserManager(inst.resourcesDir);
       } catch {}
-    } else {
+    }
+    const skew = checkAsarCustomPatchesSkew(inst.asarPath, customPatchesPath);
+    if (skew?.drifted) {
+      const capMsg =
+        skew.missingCapabilities && skew.missingCapabilities.length > 0
+          ? ` Missing capabilities in ASAR: ${skew.missingCapabilities.join(", ")}.`
+          : "";
+      const sizeMsg =
+        skew.asarBytes !== undefined ? ` (ASAR=${skew.asarBytes}B vs repo=${skew.repoBytes}B)` : "";
       console.warn(
-        `[antigravity] WARNING: --live-only skipped rebuilding app.asar (${inst.asarPath}); ` +
-          `dist/customPatches.js inside app.asar may be older than patches/antigravity/customPatches.js.`
+        `[antigravity] WARNING: app.asar/dist/customPatches.js (${inst.asarPath}) differs from repo${sizeMsg}.${capMsg} ` +
+          `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' to sync app.asar.`
       );
     }
   }
