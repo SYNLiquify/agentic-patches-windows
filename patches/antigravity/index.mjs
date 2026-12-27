@@ -404,6 +404,10 @@ export function applyAntigravityPatches(opts = {}) {
         asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
       } catch (err) {
         if (opts.asarPath) throw err;
+        console.warn(
+          `[antigravity] WARNING: app.asar (${inst.asarPath}) could not be rebuilt (${err.message}). ` +
+            `Close Antigravity and re-run 'node bin/agentic-patches.mjs apply' so app.asar/dist/customPatches.js stays in sync.`
+        );
         asarResults.push({
           status: "error",
           asarPath: inst.asarPath,
@@ -414,6 +418,11 @@ export function applyAntigravityPatches(opts = {}) {
       try {
         patchChromeDevtoolsBrowserManager(inst.resourcesDir);
       } catch {}
+    } else {
+      console.warn(
+        `[antigravity] WARNING: --live-only skipped rebuilding app.asar (${inst.asarPath}); ` +
+          `dist/customPatches.js inside app.asar may be older than patches/antigravity/customPatches.js.`
+      );
     }
   }
 
