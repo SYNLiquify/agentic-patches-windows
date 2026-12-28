@@ -110,8 +110,9 @@
     for (let i = 0; i < rawList.length && out.length < MAX_QUESTIONS_PER_CALL; i += 1) {
       const q = rawList[i];
       if (!q || typeof q !== "object") continue;
-      const question = String(q.question || q.prompt || q.text || "").trim().slice(0, MAX_QUESTION_LEN);
-      if (!question) continue;
+      const fullQuestion = String(q.fullQuestion || q.rawQuestion || q.question || q.prompt || q.text || "").trim();
+      if (!fullQuestion) continue;
+      const question = fullQuestion.slice(0, MAX_QUESTION_LEN);
       const rawOpts = Array.isArray(q.options) ? q.options : [];
       const options = [];
       const seenLabels = new Set();
@@ -142,6 +143,7 @@
         id: safeId,
         header: String(q.header || q.topic || `Question ${out.length + 1}`).trim().slice(0, MAX_HEADER_LEN),
         question,
+        ...(fullQuestion.length > MAX_QUESTION_LEN ? { fullQuestion } : {}),
         multiSelect: Boolean(q.multiSelect),
         options,
       });
@@ -456,6 +458,32 @@
     return inserted;
   }
 
+  const ASK_USER_DIAG_LOG_PATH = "C:\\Users\\nar\\AppData\\Local\\antigravity-patch-antigravity-ref\\ask-user-diagnostics.log";
+  const ASK_USER_DIAG_MAX_BYTES = 1024 * 1024;
+
+  function appendAskUserDiagnostic(event, meta) {
+    try {
+      if (typeof process === "undefined" || typeof require !== "function") return;
+      if (process.env?.AGY_ASK_USER_DIAG === "0") return;
+      const fsMod = require("fs");
+      const pathMod = require("path");
+      try { fsMod.mkdirSync(pathMod.dirname(ASK_USER_DIAG_LOG_PATH), { recursive: true }); } catch {}
+      const line = `${new Date().toISOString()} ${String(event || "event")} ${JSON.stringify(meta || {})}\n`;
+      const lineBytes = typeof Buffer !== "undefined" ? Buffer.byteLength(line, "utf8") : line.length;
+      try {
+        const st = fsMod.statSync(ASK_USER_DIAG_LOG_PATH);
+        if (st.size + lineBytes > ASK_USER_DIAG_MAX_BYTES) {
+          const buf = fsMod.readFileSync(ASK_USER_DIAG_LOG_PATH);
+          const keepFrom = Math.floor(buf.length / 2);
+          const nlIdx = buf.indexOf(10, keepFrom);
+          const tail = nlIdx >= 0 ? buf.subarray(nlIdx + 1) : buf.subarray(keepFrom);
+          fsMod.writeFileSync(ASK_USER_DIAG_LOG_PATH, tail);
+        }
+      } catch {}
+      fsMod.appendFileSync(ASK_USER_DIAG_LOG_PATH, line, "utf8");
+    } catch {}
+  }
+
   function buildResumedGeminiRequest(origReqObj, functionCall, answersPayload) {
     const cloned = JSON.parse(JSON.stringify(origReqObj || {}));
     const target = cloned.request && typeof cloned.request === "object" ? cloned.request : cloned;
@@ -493,6 +521,18 @@
     };
     target.contents.push({ role: "model", parts: [fcPart] });
     target.contents.push({ role: "user", parts: [frPart] });
+    try {
+      const respObj = frPart.functionResponse.response;
+      const respJson = JSON.stringify(respObj);
+      const responseBytes = typeof Buffer !== "undefined" ? Buffer.byteLength(respJson, "utf8") : respJson.length;
+      appendAskUserDiagnostic("resume_payload_shape", {
+        hasAnswersPayload: Boolean(answersPayload),
+        responseKeys: Object.keys(respObj),
+        answerCount: Array.isArray(answersPayload?.answers) ? answersPayload.answers.length : 0,
+        answerKinds: Array.isArray(answersPayload?.answers) ? answersPayload.answers.map((a) => String(a?.kind || "unknown")) : [],
+        responseBytes,
+      });
+    } catch {}
     return cloned;
   }
 
@@ -1271,6 +1311,9 @@
         for (const stale of document.querySelectorAll('[data-agy-ask-user-picker="1"]')) {
           stale?.remove?.();
         }
+        for (const staleTip of document.querySelectorAll('[data-agy-clarify-tooltip="1"]')) {
+          staleTip?.remove?.();
+        }
       } catch {}
     }
     activePickerConversationId = "";
@@ -1323,6 +1366,91 @@
     const optionButtons = [];
     let submitted = false;
 
+    const mountParent = document.body || anchorEl?.parentNode || null;
+    const tooltipEl = document.createElement("div");
+    tooltipEl.setAttribute("role", "tooltip");
+    tooltipEl.setAttribute("data-agy-own", "1");
+    tooltipEl.setAttribute("data-agy-clarify-tooltip", "1");
+    tooltipEl.className = "agy-clarify-question-tooltip";
+    tooltipEl.style.position = "fixed";
+    tooltipEl.style.display = "none";
+    tooltipEl.style.pointerEvents = "none";
+    tooltipEl.style.zIndex = "2147482060";
+    tooltipEl.style.maxWidth = "min(440px, calc(100vw - 24px))";
+    tooltipEl.style.padding = "8px 10px";
+    tooltipEl.style.borderRadius = "10px";
+    tooltipEl.style.border = "1px solid rgba(255, 255, 255, 0.14)";
+    tooltipEl.style.background = "var(--agy-theme-card, rgba(20, 20, 24, 0.96))";
+    tooltipEl.style.color = "var(--agy-theme-foreground, #f4f4f5)";
+    tooltipEl.style.boxShadow = "0 8px 24px rgba(0, 0, 0, 0.45)";
+    tooltipEl.style.fontFamily = "inherit";
+    tooltipEl.style.fontSize = "13px";
+    tooltipEl.style.lineHeight = "1.45";
+    tooltipEl.style.whiteSpace = "pre-wrap";
+    tooltipEl.style.wordBreak = "break-word";
+    tooltipEl.style.left = "0px";
+    tooltipEl.style.top = "0px";
+
+    const hideTooltip = () => {
+      tooltipEl.style.display = "none";
+    };
+
+    const positionTooltip = (ev, targetEl) => {
+      const vw =
+        typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+          ? window.innerWidth
+          : 1280;
+      const vh =
+        typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+          ? window.innerHeight
+          : 720;
+      let anchorX = 16;
+      let anchorY = 16;
+      if (ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
+        anchorX = ev.clientX;
+        anchorY = ev.clientY;
+      } else if (targetEl && typeof targetEl.getBoundingClientRect === "function") {
+        const rect = targetEl.getBoundingClientRect();
+        if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
+          anchorX = rect.left + 12;
+          anchorY = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + 28;
+        }
+      }
+      const offset = 14;
+      const margin = 8;
+      let tipW = 360;
+      let tipH = 80;
+      if (typeof tooltipEl.getBoundingClientRect === "function") {
+        const tr = tooltipEl.getBoundingClientRect();
+        if (tr && Number.isFinite(tr.width) && tr.width > 0) tipW = tr.width;
+        if (tr && Number.isFinite(tr.height) && tr.height > 0) tipH = tr.height;
+      }
+      let left = anchorX + offset;
+      let top = anchorY + offset;
+      if (left + tipW + margin > vw) {
+        left = Math.max(margin, vw - tipW - margin);
+      }
+      if (top + tipH + margin > vh) {
+        top = Math.max(margin, anchorY - tipH - offset);
+      }
+      tooltipEl.style.left = `${Math.round(left)}px`;
+      tooltipEl.style.top = `${Math.round(top)}px`;
+    };
+
+    const showTooltip = (text, ev, targetEl) => {
+      const full = String(text || "");
+      if (!full) {
+        hideTooltip();
+        return;
+      }
+      tooltipEl.textContent = full;
+      tooltipEl.style.display = "block";
+      if (!tooltipEl.parentNode) {
+        mountParent?.appendChild?.(tooltipEl);
+      }
+      positionTooltip(ev, targetEl);
+    };
+
     const finishSubmit = () => {
       if (submitted) return;
       submitted = true;
@@ -1365,6 +1493,7 @@
     };
 
     const renderBody = () => {
+      hideTooltip();
       optionButtons.length = 0;
       if (Array.isArray(pop.children)) {
         while (pop.children.length > 0) {
@@ -1391,6 +1520,16 @@
       const listEl = document.createElement("div");
       listEl.className = "flex flex-col gap-1";
       let customInput = null;
+      let submitBtn = null;
+      const updateSubmitButtonLabel = () => {
+        if (!submitBtn) return;
+        const hasCustom = Boolean(String(customInput?.value || "").trim());
+        if (hasCustom) {
+          submitBtn.textContent = currentIdx + 1 < valid.length ? "Submit answer & next" : "Submit answer";
+        } else {
+          submitBtn.textContent = currentIdx + 1 < valid.length ? "Next" : (errorMessage ? "Retry" : "Continue");
+        }
+      };
 
       for (let i = 0; i < q.options.length; i += 1) {
         const opt = q.options[i];
@@ -1431,9 +1570,26 @@
           btn.appendChild(badge);
         }
 
+        const onOptionEnter = (ev) => showTooltip(q.fullQuestion || q.question, ev, btn);
+        const onOptionMove = (ev) => {
+          if (tooltipEl.style.display !== "none") positionTooltip(ev, btn);
+        };
+        const onOptionLeave = () => hideTooltip();
+        btn.addEventListener("mouseenter", onOptionEnter);
+        btn.addEventListener("mousemove", onOptionMove);
+        btn.addEventListener("mouseleave", onOptionLeave);
+
         btn.addEventListener("click", (ev) => {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
+          // Do not let a preset click silently overwrite non-empty typed custom text.
+          const typedCustom = String(customInput?.value || "").trim();
+          if (typedCustom) {
+            answers[q.id] = { kind: "custom", value: typedCustom };
+            updateSubmitButtonLabel();
+            customInput?.focus?.();
+            return;
+          }
           if (q.multiSelect) {
             const prev = curAns.kind === "preset" && Array.isArray(curAns.value) ? [...curAns.value] : [];
             const idx = prev.indexOf(opt.label);
@@ -1480,6 +1636,7 @@
         } else {
           delete answers[q.id];
         }
+        updateSubmitButtonLabel();
       });
       customInput.addEventListener("keydown", (ev) => {
         if (ev?.key === "Enter") {
@@ -1487,6 +1644,7 @@
           ev.stopPropagation?.();
           const val = String(customInput.value || "").trim();
           if (val) answers[q.id] = { kind: "custom", value: val };
+          // Save the current question's custom text before moving on; on the final question submit immediately.
           if (currentIdx + 1 < valid.length) {
             currentIdx += 1;
             renderBody();
@@ -1524,11 +1682,11 @@
       });
       footer.appendChild(skipBtn);
 
-      const submitBtn = document.createElement("button");
+      submitBtn = document.createElement("button");
       submitBtn.type = "button";
       submitBtn.setAttribute("data-agy-clarify-submit", "1");
       submitBtn.className = "agy-btn-primary text-xs px-3 py-1 rounded-md cursor-pointer font-medium";
-      submitBtn.textContent = currentIdx + 1 < valid.length ? "Next" : (errorMessage ? "Retry" : "Continue");
+      updateSubmitButtonLabel();
       submitBtn.addEventListener("click", (ev) => {
         ev?.preventDefault?.();
         ev?.stopPropagation?.();
@@ -1594,13 +1752,14 @@
     });
     persistTranscriptEntry(qEntry);
     appendTranscriptEntryToDom(qEntry);
-    const mountParent = document.body || anchorEl?.parentNode || null;
     mountParent?.appendChild?.(pop);
     document.addEventListener?.("keydown", onKeyDown, true);
     activePickerEl = pop;
     activePickerConversationId = convIdNorm;
     activePickerCleanup = () => {
       document.removeEventListener?.("keydown", onKeyDown, true);
+      hideTooltip();
+      try { tooltipEl.remove?.(); } catch {}
     };
     return pop;
   }
@@ -1700,10 +1859,22 @@
         const currentCid = getActiveCid();
         if (myGen !== pollGeneration || !pollTimer || !currentCid || currentCid !== activeCid || activePickerEl) return;
         const list = Array.isArray(data?.pending) ? data.pending : [];
+        let persistedEntries = null;
+        const hasPersistedAnswer = (cid, qid) => {
+          if (!cid || !qid) return false;
+          if (persistedEntries === null) {
+            try { persistedEntries = loadTranscriptEntries(cid); } catch { persistedEntries = []; }
+          }
+          return Array.isArray(persistedEntries) && persistedEntries.some((e) => e && e.id === qid && e.kind === ANSWER_ENTRY_KIND);
+        };
         const next = list.find((item) => {
           if (!item || !item.id || completedQuestionIds.has(item.id)) return false;
           const itemCid = normPickerConvId(item.conversationId);
           if (!itemCid || itemCid !== currentCid) return false;
+          if (hasPersistedAnswer(currentCid, item.id)) {
+            markCompletedQuestionId(item.id);
+            return false;
+          }
           return true;
         });
         if (!next) return;
@@ -1793,7 +1964,6 @@
   function stopAskUserPolling() {
     pollGeneration += 1;
     pollInFlight = false;
-    completedQuestionIds.clear();
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -1834,6 +2004,7 @@
     appendTranscriptEntryToDom,
     hydrateTranscriptEntries,
     buildResumedGeminiRequest,
+    appendAskUserDiagnostic,
     appendAskUserPromptText,
     injectAskUserQuestionIntoGeminiRequest,
     createQuestionState,
