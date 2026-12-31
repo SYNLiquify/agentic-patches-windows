@@ -7,6 +7,9 @@ const https = require("https");
 const os = require("os");
 const path = require("path");
 try {
+  require("./noSpawnGuard.js").installRuntimeNoSpawnGuard({ scanDir: __dirname });
+} catch {}
+try {
   require("./noSpawnGuard.js").installRuntimeNoSpawnGuard();
 } catch {}
 const { execFile, spawn, spawnSync } = require("child_process");
@@ -4174,6 +4177,15 @@ class AccountProxyManager {
     if (!res || res.destroyed || res.writableEnded) return;
     const now = Date.now();
     const cleanModel = String(model || "").trim().replace(/^models\//, "") || "selected model";
+    try {
+      require("./learningLoop.js").recordFailureLesson({
+        signal: "quota_exhausted_429",
+        toolName: "accountProxy",
+        errorClass: "QuotaExhausted429",
+        message: `quota exhausted on ${cleanModel}`,
+        filePath: "patches/antigravity/accountProxy.js",
+      });
+    } catch {}
     try {
       require("./learningLoop.js").recordFailureLesson({
         signal: "quota_exhausted_429",
