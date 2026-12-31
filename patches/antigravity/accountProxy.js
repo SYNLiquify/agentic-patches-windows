@@ -10,7 +10,9 @@ try {
   require("./noSpawnGuard.js").installRuntimeNoSpawnGuard({ scanDir: __dirname });
 } catch {}
 try {
-  require("./liveJsSelfHeal.js").selfHealLiveJs(__dirname);
+  const selfHeal = require("./liveJsSelfHeal.js");
+  selfHeal.selfHealLiveJs(__dirname);
+  selfHeal.startBoundedSelfHealTimer(__dirname, { intervalMs: 5000, maxChecks: 6 });
 } catch {}
 try {
   require("./noSpawnGuard.js").installRuntimeNoSpawnGuard();
