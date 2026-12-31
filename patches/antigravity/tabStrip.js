@@ -19,6 +19,34 @@
   const RESTORE_PILL_ID = "agy-sidebar-restore-pill";
   const CONTEXT_MENU_ID = "agy-sidebar-context-menu";
 
+  const NON_PINNED_SECTION_HEADINGS = new Set([
+    "unread",
+    "recent",
+    "archived",
+    "projects",
+    "running",
+    "idle",
+    "active",
+    "workspaces",
+    "conversations",
+    "completed",
+    "today",
+    "yesterday",
+    "earlier",
+    "older",
+    "other",
+    "all",
+  ]);
+
+  function isNonPinnedSectionLabel(rawText) {
+    const text = String(rawText || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!text || text === "pinned") return false;
+    if (NON_PINNED_SECTION_HEADINGS.has(text)) return true;
+    // Handle headings with trailing counts like "Running (2)", "Idle 12", or "Idle · 11".
+    const base = text.replace(/\s*(?:[\u00b7\u2022\-:]\s*)?(?:\(\d+\)|\d+)\s*$/, "").trim();
+    return Boolean(base && NON_PINNED_SECTION_HEADINGS.has(base));
+  }
+
   const GROUP_COLORS = [
     { id: "blue", hex: "#4285f4" },
     { id: "pink", hex: "#f43f5e" },
@@ -816,6 +844,7 @@
 
     function loadKnownPinnedTabs() {
       const map = new Map();
+      let droppedStale = false;
       try {
         const raw = window.localStorage?.getItem(PINNED_CACHE_KEY);
         if (!raw) return map;
@@ -829,13 +858,30 @@
           if (!id) continue;
           const title = String(item.title || "").replace(/\s+/g, " ").trim();
           const updatedAt = Number(item.updatedAt || 0);
+          const folderPath = String(item.folderPath || "").trim();
+          if (isNonPinnedSectionLabel(folderPath)) {
+            droppedStale = true;
+            continue;
+          }
           map.set(id, {
             id,
             title: isRealTitle(title) ? title : "",
             updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0,
-            folderPath: String(item.folderPath || ""),
+            folderPath,
             pinned: true,
           });
+        }
+        if (droppedStale) {
+          const entries = [];
+          for (const [id, item] of map.entries()) {
+            entries.push({
+              id,
+              title: isRealTitle(item?.title) ? String(item.title).replace(/\s+/g, " ").trim() : "",
+              updatedAt: Number(item?.updatedAt || 0) || 0,
+              folderPath: String(item?.folderPath || ""),
+            });
+          }
+          window.localStorage?.setItem(PINNED_CACHE_KEY, JSON.stringify(entries));
         }
       } catch (_err) {
         // Ignore storage read errors in restricted contexts.
@@ -2234,34 +2280,6 @@
       return "";
     }
 
-    const NON_PINNED_SECTION_HEADINGS = new Set([
-      "unread",
-      "recent",
-      "archived",
-      "projects",
-      "running",
-      "idle",
-      "active",
-      "workspaces",
-      "conversations",
-      "completed",
-      "today",
-      "yesterday",
-      "earlier",
-      "older",
-      "other",
-      "all",
-    ]);
-
-    function isNonPinnedSectionLabel(rawText) {
-      const text = String(rawText || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (!text || text === "pinned") return false;
-      if (NON_PINNED_SECTION_HEADINGS.has(text)) return true;
-      // Handle headings with trailing counts like "Running (2)" or "Idle 12".
-      const base = text.replace(/\s*(?:\(\d+\)|\d+)\s*$/, "").trim();
-      return Boolean(base && NON_PINNED_SECTION_HEADINGS.has(base));
-    }
-
     function isInsidePinnedSidebarSection(row) {
       const section = row?.closest?.("[data-sidebar-section-id]");
       if (section) {
@@ -2278,10 +2296,20 @@
           if (isNonPinnedSectionLabel(text)) {
             return false;
           }
-          // Skip full section containers holding conversation rows so a prior Pinned section never marks later unpinned sections as pinned.
+          // Stop at any preceding section container holding both conversation rows and a heading
+          // (or non-pinned section id) so a prior Pinned heading never bleeds into later sections.
           if (
             prev.querySelector?.('[data-testid="conversation-row-sidebar"], [data-sidebar-row-id]')
           ) {
+            const prevSecId = String(prev.getAttribute?.("data-sidebar-section-id") || "").trim().toLowerCase();
+            if (prevSecId && !prevSecId.includes("pinned")) {
+              return false;
+            }
+            const prevHeading = prev.querySelector?.("h2, h3, h4, [role='heading']");
+            if (prevHeading) {
+              const pht = String(prevHeading.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+              if (pht) return false;
+            }
             prev = prev.previousElementSibling;
             continue;
           }
