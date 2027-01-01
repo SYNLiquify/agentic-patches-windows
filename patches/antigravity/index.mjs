@@ -41,6 +41,7 @@ const RUNTIME_ASSETS = [
   "noSpawnGuard.js",
   "learningLoop.js",
   "liveJsSelfHeal.js",
+  "winAgentMistakesLedger.js",
   "toolCompat.js",
   "chatgptCos.js",
   "personaMod.js",
