@@ -168,7 +168,7 @@ test("deployed MAIN and REF owned runtime files match repo HEAD byte-for-byte", 
     "noSpawnGuard.js",
     "learningLoop.js",
     "accountProxy.js",
-    "systemPromptPreamble.js",
+    "winSystemPromptPreamble.js",
   ];
 
   const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex").toUpperCase();
