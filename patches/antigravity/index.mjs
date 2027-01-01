@@ -37,7 +37,7 @@ const RUNTIME_ASSETS = [
   "mainLive.js",
   "accountProxy.js",
   "planBudgetRuntime.js",
-  "systemPromptPreamble.js",
+  "winSystemPromptPreamble.js",
   "noSpawnGuard.js",
   "learningLoop.js",
   "liveJsSelfHeal.js",
